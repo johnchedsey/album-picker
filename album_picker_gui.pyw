@@ -78,6 +78,7 @@ DEFAULT_CONFIG = {
     "window_size": "",  # "WxH" in screen pixels, remembered between runs
     "window_zoomed": False,
     "recent_columns": {},  # Recent picks column widths in screen pixels, by column id
+    "recent_starred_only": False,  # Recent picks shows only starred rows (toggled by the ★ heading)
 }
 ARTIST_MODES = ("artist", "artist_newest")  # pick_mode values that pick a random artist first
 
@@ -333,6 +334,16 @@ def hms(seconds: float) -> str:
     minutes, secs = divmod(round(seconds), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours:02}:{minutes:02}:{secs:02}"
+
+
+def short_length(length: str) -> str:
+    """Display form of a logged "hh:mm:ss" Length: drop the hours when they're 00 ("00:34:15" -> "34:15"),
+    otherwise drop their leading zero ("01:02:03" -> "1:02:03")."""
+    if len(length) != 8:
+        return length
+    if length.startswith("00:"):
+        return length[3:]
+    return length[1:] if length.startswith("0") else length
 
 
 def recent_artists(history: list[list[str]], count: int) -> set[str]:
@@ -1201,7 +1212,7 @@ class App:
         self.queue_link_menu.add_command(label="Show in folder", command=self.show_queue_file)
 
         # Recent picks
-        recent = ttk.LabelFrame(frm, text="Recent picks", padding=px(6))
+        self.recent_frame = recent = ttk.LabelFrame(frm, text="Recent picks", padding=px(6))
         recent.pack(fill="both", expand=True, pady=(px(8), 0))
         self.tree = ttk.Treeview(recent, columns=("date", "artist", "album", "length", "added", "star"),
                                  show="headings", height=8)
@@ -1209,11 +1220,13 @@ class App:
         for col, label, width in (("date", "Selected On", 130), ("artist", "Artist", 170),
                                   ("album", "Album", 230), ("length", "Length", 80),
                                   ("added", "Date Added", 110), ("star", STAR_ON, 40)):
-            self.tree.heading(col, text=label, anchor="center" if col == "star" else "w")
+            anchor = "center" if col == "star" else "e" if col in ("length", "added") else "w"
+            self.tree.heading(col, text=label, anchor=anchor)
             saved = saved_widths.get(col)
             width = saved if isinstance(saved, int) and saved >= px(30) else px(width)
-            self.tree.column(col, width=width, anchor="center" if col == "star" else "w",
-                             stretch=col != "star")
+            self.tree.column(col, width=width, anchor=anchor, stretch=col != "star")
+        # Clicking the ★ heading toggles showing only starred picks.
+        self.tree.heading("star", command=self.toggle_starred_filter)
         self.recent_rows: dict[str, list[str]] = {}  # tree item -> its played.csv row (first five fields)
         self.tree.tag_configure("odd", background="#f0f0f0")
         # The scrollbar is packed first so the wide, expanding tree can't squeeze it out.
@@ -1306,16 +1319,31 @@ class App:
         self.tree.delete(*self.tree.get_children())
         self.recent_rows.clear()
         played = [h for h in history if len(h) >= 5 and h[4] == "played"]
+        starred_only = self.config.get("recent_starred_only", False)
+        if starred_only:
+            played = [h for h in played if len(h) > 6 and h[6] == "1"]
+        self.recent_frame.configure(text="Recent picks — starred only (click ★ to show all)" if starred_only
+                                    else "Recent picks")
+        self.tree.heading("star", text=f"[{STAR_ON}]" if starred_only else STAR_ON)
         count = self.config.get("recent_count", RECENT_COUNT)
         recent = reversed(played[-count:] if count > 0 else played)
         for i, row in enumerate(recent):
             artist, album, created, picked = row[:4]
             length = row[5] if len(row) > 5 else ""  # picks logged before v0.7.0 have no Length
             star = STAR_ON if len(row) > 6 and row[6] == "1" else STAR_OFF
-            item = self.tree.insert("", "end", values=(short_time(picked), artist, album, length,
+            item = self.tree.insert("", "end", values=(short_time(picked), artist, album, short_length(length),
                                                        created[:10], star),
                                     tags=("odd",) if i % 2 else ())
             self.recent_rows[item] = row[:5]
+
+    def toggle_starred_filter(self) -> None:
+        """Show only starred Recent picks, or all of them again (remembered in the config)."""
+        self.config["recent_starred_only"] = not self.config.get("recent_starred_only", False)
+        try:
+            save_config(self.config)
+        except OSError:
+            pass
+        self.refresh()
 
     def click_recent(self, event: tk.Event) -> None:
         """A click on a row's star toggles it; clicks elsewhere just select as usual."""
