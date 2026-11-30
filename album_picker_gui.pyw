@@ -41,7 +41,8 @@ APP_DIR = (
 )
 CONFIG_PATH = APP_DIR / "album_picker_config.json"
 QUEUE_HEADER = ["First_Level_Directory", "Second_Level_Directory", "Created_Date"]
-HISTORY_HEADER = ["Artist", "Album", "Created_Date", "Picked_Date", "Status", "Length"]
+HISTORY_HEADER = ["Artist", "Album", "Created_Date", "Picked_Date", "Status", "Length", "Starred"]
+STAR_ON, STAR_OFF = "★", "☆"  # Recent picks Starred column; played.csv stores "1" / ""
 DATE_FMT = "%Y-%m-%d %H:%M:%S"  # stored in the CSVs; pick_album.py parses this exact format
 MAX_RETRIES = 5
 RECENT_COUNT = 25  # default number of Recent picks shown; 0 shows them all
@@ -158,7 +159,7 @@ def append_history(path: Path, rows: list[list[str]]) -> None:
 
 
 def upgrade_history_header(path: Path) -> None:
-    """Rewrite an older played.csv (no Length column) with the current header; old rows keep their fields."""
+    """Rewrite an older played.csv (no Length/Starred column) with the current header; old rows keep their fields."""
     with path.open(newline="", encoding="utf-8-sig") as f:
         header = next(csv.reader(f), None)
     if header is not None and len(header) < len(HISTORY_HEADER):
@@ -170,7 +171,7 @@ def write_history(path: Path, rows: list[list[str]]) -> None:
     with tmp.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f, quoting=csv.QUOTE_ALL)
         writer.writerow(HISTORY_HEADER)
-        writer.writerows(rows)
+        writer.writerows(r + [""] * (len(HISTORY_HEADER) - len(r)) for r in rows)
     tmp.replace(path)
 
 
@@ -188,8 +189,21 @@ def set_history_length(path: Path, row: list[str], length: str) -> None:
     i = find_history_row(rows, row)
     if i is None:
         return  # undone meanwhile
-    rows[i] = rows[i][:5] + [length]
+    rows[i] = rows[i] + [""] * (len(HISTORY_HEADER) - len(rows[i]))
+    rows[i][5] = length  # keeps the Starred flag if it was starred meanwhile
     write_history(path, rows)
+
+
+def set_history_starred(path: Path, row: list[str], starred: bool) -> bool:
+    """Star or unstar a logged pick. False if its line is no longer in played.csv."""
+    rows = read_rows(path)
+    i = find_history_row(rows, row)
+    if i is None:
+        return False
+    rows[i] = rows[i] + [""] * (len(HISTORY_HEADER) - len(rows[i]))
+    rows[i][6] = "1" if starred else ""
+    write_history(path, rows)
+    return True
 
 
 def remove_history_row(path: Path, row: list[str]) -> None:
@@ -1189,16 +1203,18 @@ class App:
         # Recent picks
         recent = ttk.LabelFrame(frm, text="Recent picks", padding=px(6))
         recent.pack(fill="both", expand=True, pady=(px(8), 0))
-        self.tree = ttk.Treeview(recent, columns=("date", "artist", "album", "length", "added"),
+        self.tree = ttk.Treeview(recent, columns=("date", "artist", "album", "length", "added", "star"),
                                  show="headings", height=8)
         saved_widths = self.config.get("recent_columns") or {}
         for col, label, width in (("date", "Selected On", 130), ("artist", "Artist", 170),
                                   ("album", "Album", 230), ("length", "Length", 80),
-                                  ("added", "Date Added", 110)):
-            self.tree.heading(col, text=label)
+                                  ("added", "Date Added", 110), ("star", STAR_ON, 40)):
+            self.tree.heading(col, text=label, anchor="center" if col == "star" else "w")
             saved = saved_widths.get(col)
             width = saved if isinstance(saved, int) and saved >= px(30) else px(width)
-            self.tree.column(col, width=width, anchor="w")
+            self.tree.column(col, width=width, anchor="center" if col == "star" else "w",
+                             stretch=col != "star")
+        self.recent_rows: dict[str, list[str]] = {}  # tree item -> its played.csv row (first five fields)
         self.tree.tag_configure("odd", background="#f0f0f0")
         # The scrollbar is packed first so the wide, expanding tree can't squeeze it out.
         scroll = ttk.Scrollbar(recent, orient="vertical", command=self.tree.yview)
@@ -1209,6 +1225,8 @@ class App:
         self.tree.bind("<End>", lambda e: self.select_recent(-1))
         self.tree.bind("<Prior>", lambda e: self.tree.yview_scroll(-1, "pages"))
         self.tree.bind("<Next>", lambda e: self.tree.yview_scroll(1, "pages"))
+        self.tree.bind("<Button-1>", self.click_recent)
+        self.tree.bind("<space>", lambda e: self.toggle_star(self.tree.focus()))
         self.tree.bind("<Button-3>", self.show_recent_menu)
         self.recent_menu = tk.Menu(root, tearoff=False)
         self.recent_menu.add_command(label="Post to Discord…", command=self.post_recent)
@@ -1286,14 +1304,42 @@ class App:
         self.queue_link.configure(text=self.csv_path.name)
         self.queue_link.pack(side="left")
         self.tree.delete(*self.tree.get_children())
+        self.recent_rows.clear()
         played = [h for h in history if len(h) >= 5 and h[4] == "played"]
         count = self.config.get("recent_count", RECENT_COUNT)
         recent = reversed(played[-count:] if count > 0 else played)
         for i, row in enumerate(recent):
             artist, album, created, picked = row[:4]
             length = row[5] if len(row) > 5 else ""  # picks logged before v0.7.0 have no Length
-            self.tree.insert("", "end", values=(short_time(picked), artist, album, length, created[:10]),
-                             tags=("odd",) if i % 2 else ())
+            star = STAR_ON if len(row) > 6 and row[6] == "1" else STAR_OFF
+            item = self.tree.insert("", "end", values=(short_time(picked), artist, album, length,
+                                                       created[:10], star),
+                                    tags=("odd",) if i % 2 else ())
+            self.recent_rows[item] = row[:5]
+
+    def click_recent(self, event: tk.Event) -> None:
+        """A click on a row's star toggles it; clicks elsewhere just select as usual."""
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            return
+        if self.tree.column(self.tree.identify_column(event.x), "id") == "star":
+            self.toggle_star(self.tree.identify_row(event.y))
+
+    def toggle_star(self, item: str) -> str:
+        """Star or unstar a Recent picks row, saving it to played.csv's Starred column."""
+        row = self.recent_rows.get(item)
+        if not row:
+            return "break"
+        starred = self.tree.set(item, "star") != STAR_ON
+        try:
+            found = set_history_starred(self.history_path, row, starred)
+        except (OSError, csv.Error) as e:
+            messagebox.showerror("Star", f"Could not update {self.history_path}:\n{e}")
+            return "break"
+        if found:
+            self.tree.set(item, "star", STAR_ON if starred else STAR_OFF)
+        else:
+            self.refresh()  # played.csv changed under us; show what it holds now
+        return "break"
 
     def select_recent(self, index: int) -> str:
         """Select and scroll to the first (0) or last (-1) Recent picks row."""

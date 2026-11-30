@@ -49,7 +49,7 @@ The first time it runs, the Settings window opens so you can choose your incomin
 - **🔁 Replay** (turn it on in Settings): picks an album you've already played, at random from `played.csv`. Every played album has the same chance. It doesn't change the queue or `played.csv`, and you can post it to Discord like any other pick.
 - **🔍 Manual Selection:** choose the next album yourself. "Search for album" searches the queue by artist folder name; the shortlists offer the 10 oldest or newest albums by Date Added, or the 10 smallest or biggest folders. Pick one with Select or a double-click. It's handled like a random pick.
 - **🔄 Refresh Library:** finds albums added since the last scan and offers to queue them. It also offers to drop queued albums whose folders are gone. Albums you've already played don't come back.
-- **Recent picks:** your latest picks, read from `played.csv`.
+- **Recent picks:** your latest picks, read from `played.csv`. Click the ☆ at the end of a row (or press Space on a selected row) to star an album you want to come back to; it turns into ★ and is saved in `played.csv`'s `Starred` column. Click again to unstar.
 
 Every pick is logged to `played.csv` beside the queue. If you turn down a new album during a refresh, it's logged there as `skipped` so it isn't offered again.
 
