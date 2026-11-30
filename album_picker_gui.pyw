@@ -1157,11 +1157,11 @@ class App:
                             ("10 smallest folders", "smallest"), ("10 biggest folders", "biggest")):
             menu.add_command(label=label, command=lambda k=kind: self.shortlist_pick(k))
         self.manual_btn["menu"] = menu
-        self.update_replay_button()
         # Small, just right of Manual Selection: puts the last pick back in the queue.
         self.undo_btn = ttk.Button(btns, text="↶ Undo pick", command=self.undo_pick)
         self.undo_btn.pack(side="left", padx=(px(8), 0))
         self.undo_btn.state(["disabled"])
+        self.update_replay_button()
         # (queue index, queue row, played.csv row, card state before it) of the pick Undo would revert
         self.last_pick = None
         ttk.Button(btns, text="⚙  Settings", command=self.open_settings).pack(side="right", ipady=px(6))
@@ -1375,9 +1375,9 @@ class App:
         self.commit_pick(queue, index)
 
     def update_replay_button(self) -> None:
-        """Show the Replay button (just right of Random Pick!) only when it is turned on in Settings."""
+        """Show the Replay button (just right of Undo pick) only when it is turned on in Settings."""
         if self.config.get("replay_enabled"):
-            self.replay_btn.pack(side="left", padx=(px(8), 0), ipadx=px(8), ipady=px(6), before=self.manual_btn)
+            self.replay_btn.pack(side="left", padx=(px(8), 0), ipadx=px(8), ipady=px(6), after=self.undo_btn)
         else:
             self.replay_btn.pack_forget()
 
