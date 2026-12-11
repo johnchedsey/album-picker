@@ -16,6 +16,8 @@ ENV_PATH = (
 ) / ".env"
 
 WEBHOOK_KEY = "DISCORD_WEBHOOK_URL"
+ANTHROPIC_KEY = "ANTHROPIC_API_KEY"  # album_info.py's Claude comment
+MUSICBRAINZ_CONTACT_KEY = "MUSICBRAINZ_CONTACT"  # optional, for album_info.py's MusicBrainz User-Agent
 
 
 def read_env(path: Path = ENV_PATH) -> dict[str, str]:

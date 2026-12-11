@@ -21,6 +21,7 @@ The queue only ever holds albums you haven't heard yet. Picks are also logged to
 - Python 3 (standard library only; nothing to `pip install`)
 - Windows for the GUI and the `.exe`. The command-line scripts run anywhere Python does.
 - A Discord webhook URL, if you want picks posted to Discord (optional)
+- An Anthropic API key, if you want a short AI comment about each album added to the Discord post (optional)
 
 ## Setup
 
@@ -34,6 +35,7 @@ The queue only ever holds albums you haven't heard yet. Picks are also logged to
    DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
    ```
    `.env` is git-ignored, so keep the URL there and never in the code. A real `DISCORD_WEBHOOK_URL` environment variable overrides the file.
+3. *(Optional, for the album comment)* Add your Anthropic API key to `.env` as `ANTHROPIC_API_KEY=...` (or enter it in Settings). You can also set `MUSICBRAINZ_CONTACT=` to your email or a URL; MusicBrainz asks API clients to identify themselves.
 
 ## Usage
 
@@ -49,6 +51,7 @@ The first time it runs, the Settings window opens so you can choose your incomin
 - **🔁 Replay** (turn it on in Settings): picks an album you've already played, at random from `played.csv`. Every played album has the same chance. It doesn't change the queue or `played.csv`, and you can post it to Discord like any other pick.
 - **🔍 Manual Selection:** choose the next album yourself. "Search for album" searches the queue by artist folder name; the shortlists offer the 10 oldest or newest albums by Date Added, or the 10 smallest or biggest folders. Pick one with Select or a double-click. It's handled like a random pick.
 - **🔄 Refresh Library:** finds albums added since the last scan and offers to queue them. It also offers to drop queued albums whose folders are gone. Albums you've already played don't come back.
+- **Album comment** (turn it on in Settings): when an album is posted to Discord, Album Picker looks it up on [MusicBrainz](https://musicbrainz.org/) and has Claude give its take on the album in a sentence or two, quoted under the post. Claude writes from what it knows about the band; the MusicBrainz facts keep it on the right band (lots of bands share a name) and stop it contradicting the record. Albums MusicBrainz doesn't know are posted without one. It adds a few seconds to each post and uses your Anthropic API key (Claude Haiku, a fraction of a cent per post).
 - **Recent picks:** your latest picks, read from `played.csv`. Click the ☆ at the end of a row (or press Space on a selected row) to star an album you want to come back to; it turns into ★ and is saved in `played.csv`'s `Starred` column. Click again to unstar. Click the ★ column heading to show only starred picks (the heading becomes [★]); click it again to show them all.
 
 Every pick is logged to `played.csv` beside the queue. If you turn down a new album during a refresh, it's logged there as `skipped` so it isn't offered again.
@@ -62,6 +65,8 @@ python albumfinder.py "D:\Incoming" albums.csv
 # Pick one album, remove it from albums.csv, and post it to Discord
 python pick_album.py
 ```
+
+To try the album comment on its own: `python album_info.py "Chesterfield Kings, the" "2024 - We're Still All The Same"` (add `--facts` to skip the Claude call). Set `ALBUM_INFO = True` in `pick_album.py` to add it to the script's Discord posts.
 
 `pick_album.py` reads `albums.csv` from the current directory. It doesn't write to `played.csv`, so albums picked this way can be offered again the next time the GUI refreshes.
 

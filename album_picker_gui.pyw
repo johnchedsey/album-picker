@@ -31,8 +31,9 @@ from pathlib import Path
 from typing import Callable
 from tkinter import filedialog, font, messagebox, ttk
 
+from album_info import describe as describe_album, with_comment
 from audiolength import AUDIO_EXTS, album_length, format_length
-from envfile import WEBHOOK_KEY, get_env, set_env
+from envfile import ANTHROPIC_KEY, WEBHOOK_KEY, get_env, set_env
 from version import __version__
 
 APP_DIR = (
@@ -65,6 +66,8 @@ DEFAULT_CONFIG = {
     "webhook_url": "",
     "post_to_discord": True,
     "auto_post": False,  # post each pick to Discord as soon as it is made
+    "anthropic_api_key": "",  # secret: lives in .env, never in the JSON config
+    "album_info": False,  # add a MusicBrainz-based Claude comment under each Discord post
     "replay_enabled": False,  # show the Replay button (a random album from played.csv)
     "recent_count": RECENT_COUNT,
     # Random Pick! mode: "album" (any queued album), "artist" (random artist, then their oldest album)
@@ -104,14 +107,19 @@ def load_config() -> dict:
     if "webhook_url" in saved:
         save_config(config)
     config["webhook_url"] = get_env(WEBHOOK_KEY) or legacy_url
+    config["anthropic_api_key"] = get_env(ANTHROPIC_KEY)
     return config
 
 
+SECRET_KEYS = {"webhook_url": WEBHOOK_KEY, "anthropic_api_key": ANTHROPIC_KEY}  # config key -> .env key
+
+
 def save_config(config: dict) -> None:
-    public = {k: v for k, v in config.items() if k != "webhook_url"}
+    public = {k: v for k, v in config.items() if k not in SECRET_KEYS}
     CONFIG_PATH.write_text(json.dumps(public, indent=2), encoding="utf-8")
-    if config.get("webhook_url", "") != get_env(WEBHOOK_KEY):
-        set_env(WEBHOOK_KEY, config.get("webhook_url", ""))
+    for key, env_key in SECRET_KEYS.items():
+        if config.get(key, "") != get_env(env_key):
+            set_env(env_key, config.get(key, ""))
 
 
 # --- CSV files ---
@@ -577,6 +585,8 @@ class SettingsDialog(tk.Toplevel):
         self.webhook = tk.StringVar(value=config["webhook_url"])
         self.post = tk.BooleanVar(value=config["post_to_discord"])
         self.auto_post = tk.BooleanVar(value=config.get("auto_post", False))
+        self.api_key = tk.StringVar(value=config.get("anthropic_api_key", ""))
+        self.album_info = tk.BooleanVar(value=config.get("album_info", False))
         self.recent_count = tk.StringVar(value=str(config.get("recent_count", RECENT_COUNT)))
         self.replay = tk.BooleanVar(value=config.get("replay_enabled", False))
         self.history = tk.StringVar()
@@ -619,13 +629,23 @@ class SettingsDialog(tk.Toplevel):
             frm, text="Automatically post to Discord", variable=self.auto_post,
             command=lambda: self.auto_post.get() or self.post.set(True))
         self.auto_post_check.grid(row=6, column=1, sticky="w", pady=px(4), padx=px(6))
+
+        # The album comment: facts from MusicBrainz, written up by Claude (album_info.py).
+        ttk.Label(frm, text="Anthropic API key:").grid(row=7, column=0, sticky="w", pady=px(4))
+        ttk.Entry(frm, textvariable=self.api_key, width=60, show="•").grid(row=7, column=1, sticky="ew", padx=px(6))
+        self.album_info_check = ttk.Checkbutton(
+            frm, text="Add an AI comment about the album to Discord posts (facts from MusicBrainz, "
+                      "written up by Claude)", variable=self.album_info)
+        self.album_info_check.grid(row=8, column=1, sticky="w", pady=px(4), padx=px(6))
+
         self.webhook.trace_add("write", lambda *_: self.update_discord_options())
         self.auto_post.trace_add("write", lambda *_: self.update_discord_options())
+        self.api_key.trace_add("write", lambda *_: self.update_discord_options())
         self.update_discord_options()
 
         ttk.Checkbutton(frm, text="Show “Replay” button (a random album you've already played, "
                                   "without changing the queue or the log)",
-                        variable=self.replay).grid(row=7, column=1, sticky="w", pady=px(4), padx=px(6))
+                        variable=self.replay).grid(row=9, column=1, sticky="w", pady=px(4), padx=px(6))
 
         # Random Pick! options. In "album" mode the artist weightings don't apply and are greyed out.
         # The two album-count weightings contradict each other, so ticking one greys out the other;
@@ -639,7 +659,7 @@ class SettingsDialog(tk.Toplevel):
         self.skip_recent = tk.BooleanVar(value=config.get("artist_skip_recent", False))
         self.skip_count = tk.StringVar(value=str(config.get("artist_skip_count", 10)))
         artist = ttk.LabelFrame(frm, text="Random pick mode", padding=px(8))
-        artist.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(px(10), 0))
+        artist.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(px(10), 0))
         ttk.Radiobutton(artist, text="Any album at random (every queued album has the same chance)",
                         variable=self.pick_mode, value="album",
                         command=self.update_artist_options).pack(anchor="w", pady=px(2))
@@ -677,7 +697,7 @@ class SettingsDialog(tk.Toplevel):
         self.update_artist_options()
 
         btns = ttk.Frame(frm)
-        btns.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(px(10), 0))
+        btns.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(px(10), 0))
         ttk.Button(btns, text="Rebuild queue…", command=self.on_rebuild).pack(side="left")
         ttk.Label(btns, text=f"v{__version__}", foreground="gray").pack(side="left", padx=px(10))
         ttk.Button(btns, text="Save", command=self.on_save).pack(side="right", padx=px(4))
@@ -687,7 +707,13 @@ class SettingsDialog(tk.Toplevel):
         self.grab_set()
 
     def update_discord_options(self):
-        """Without a webhook neither Discord option applies; auto-post makes the button redundant."""
+        """Without a webhook neither Discord option applies; auto-post makes the button redundant.
+        The album comment needs both the webhook and an Anthropic API key."""
+        if self.webhook.get().strip() and self.api_key.get().strip():
+            self.album_info_check.state(["!disabled"])
+        else:
+            self.album_info.set(False)
+            self.album_info_check.state(["disabled"])
         if not self.webhook.get().strip():
             self.post.set(False)
             self.auto_post.set(False)
@@ -766,6 +792,8 @@ class SettingsDialog(tk.Toplevel):
             "webhook_url": self.webhook.get().strip(),
             "post_to_discord": self.post.get(),
             "auto_post": self.auto_post.get(),
+            "anthropic_api_key": self.api_key.get().strip(),
+            "album_info": self.album_info.get(),
             "replay_enabled": self.replay.get(),
             "recent_count": recent_count,
             "pick_mode": self.pick_mode.get(),
@@ -1162,6 +1190,7 @@ class App:
         self.post_message = None  # Discord message for the current pick
         self.post_request = 0
         self.post_failed = False  # a post of the current pick has failed
+        self.album_info_cache: dict[tuple[str, str], dict] = {}  # (artist, album) -> describe() result
         self.posted = False  # the current pick has been posted
         self.shown = None  # (artist, album, created, replayed) on the Up next card; see show_pick()
 
@@ -1407,8 +1436,9 @@ class App:
         self.set_status("Posting to Discord...")
 
         def worker():
-            ok, status = post_to_discord(url, message)
-            self.root.after(0, self.set_status, status)
+            full, note = self.add_album_info(artist, album, message)
+            ok, status = post_to_discord(url, full)
+            self.root.after(0, self.set_status, status + note)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1680,12 +1710,14 @@ class App:
             messagebox.showerror("Post To Discord", "No Discord webhook URL is set. Add one in Settings.")
             return
         message, request = self.post_message, self.post_request
+        artist, album = self.shown[:2]
         self.post_btn.state(["disabled"])
         self.set_status("Posting to Discord...")
 
         def worker():
-            ok, status = post_to_discord(url, message)
-            self.root.after(0, done, ok, status)
+            full, note = self.add_album_info(artist, album, message)
+            ok, status = post_to_discord(url, full)
+            self.root.after(0, done, ok, status + note)
 
         def done(ok, status):
             self.set_status(status)
@@ -1701,6 +1733,28 @@ class App:
                 self.update_post_button()
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def add_album_info(self, artist: str, album: str, message: str) -> tuple[str, str]:
+        """Off the UI thread: the Discord message with the album comment added, if that is on, and a
+        note for the status line when no comment could be added. Never stops the post itself."""
+        key = self.config.get("anthropic_api_key", "")
+        if not (self.config.get("album_info") and key):
+            return message, ""
+        cached = self.album_info_cache.get((artist, album))
+        if cached is None:
+            self.root.after(0, self.set_status, "Looking up album info...")
+            try:
+                result = describe_album(artist, album, api_key=key)
+            except Exception as e:  # a lookup bug must never cost the post
+                result = {"facts": None, "comment": None, "error": str(e)}
+            self.root.after(0, self.set_status, "Posting to Discord...")
+            # Keep comments and "not on MusicBrainz", so Retry Post doesn't ask again; retry other errors.
+            if result["comment"] or result["facts"] is None:
+                self.album_info_cache[(artist, album)] = result
+            cached = result
+        if cached["comment"]:
+            return with_comment(message, cached["comment"]), ""
+        return message, f" (no album comment: {cached['error']})"
 
     def show_cover(self, artist: str, album: str) -> None:
         """Clear the cover, then load the album's cover image (if any) off the UI thread."""

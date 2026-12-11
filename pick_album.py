@@ -38,6 +38,9 @@ ARTIST_FAVOR_WAIT = False  # favor artists whose oldest queued album has waited 
 # Both modes:
 ARTIST_SKIP_RECENT = 0      # skip artists of the last N picks in played.csv beside CSV_PATH (0 = off;
                             # only the GUI writes played.csv, so CLI picks aren't counted)
+# Add a short Claude comment, written from MusicBrainz facts, under the Discord post (album_info.py).
+# Needs ANTHROPIC_API_KEY in .env. Same as the GUI's Settings → "Add an AI comment about the album …".
+ALBUM_INFO = False
 
 if not WEBHOOK_URL:
     print(f"Error: {WEBHOOK_KEY} is not set. Add it to .env (see .env.example).")
@@ -189,6 +192,15 @@ print(f"{len(data)} albums remaining in queue.")
 
 # --- Post to Discord (with retry on 429) ---
 message = f"💿 Up Next: **{display_artist(artist)}** — *{display_album(album, artist)}*"
+if ALBUM_INFO:
+    from album_info import describe, with_comment
+    print("Looking up album info...")
+    info = describe(artist, album)
+    if info["comment"]:
+        message = with_comment(message, info["comment"])
+        print(f"   {info['comment']}\n")
+    else:
+        print(f"No album comment: {info['error']}")
 payload = json.dumps({"content": message}).encode("utf-8")
 
 for attempt in range(1, MAX_RETRIES + 1):
