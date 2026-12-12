@@ -34,7 +34,7 @@ from tkinter import filedialog, font, messagebox, ttk
 import album_info
 from album_info import describe as describe_album, search_terms, with_comment
 from audiolength import AUDIO_EXTS, album_length, format_length
-from envfile import ANTHROPIC_KEY, WEBHOOK_KEY, get_env, set_env
+from envfile import ANTHROPIC_KEY, DISCOGS_KEY, WEBHOOK_KEY, get_env, set_env
 from version import __version__
 
 APP_DIR = (
@@ -68,8 +68,12 @@ DEFAULT_CONFIG = {
     "post_to_discord": True,
     "auto_post": False,  # post each pick to Discord as soon as it is made
     "anthropic_api_key": "",  # secret: lives in .env, never in the JSON config
-    "album_info": False,  # add a MusicBrainz-based Claude comment under each Discord post
-    "confirm_lookup": True,  # show the MusicBrainz search terms (editable) before each lookup
+    "album_info": False,  # add a Claude comment, checked against a lookup service, under each Discord post
+    "confirm_lookup": True,  # show the lookup's search terms (editable) before each lookup
+    "discogs_token": "",  # secret: lives in .env, never in the JSON config
+    # Lookup services for the comment, best first (the rest are fallbacks), and those turned off.
+    "lookup_order": list(album_info.DEFAULT_ORDER),
+    "lookup_off": [],
     "replay_enabled": False,  # show the Replay button (a random album from played.csv)
     "recent_count": RECENT_COUNT,
     # Random Pick! mode: "album" (any queued album), "artist" (random artist, then their oldest album)
@@ -110,10 +114,21 @@ def load_config() -> dict:
         save_config(config)
     config["webhook_url"] = get_env(WEBHOOK_KEY) or legacy_url
     config["anthropic_api_key"] = get_env(ANTHROPIC_KEY)
+    config["discogs_token"] = get_env(DISCOGS_KEY)
+    # Every known service once, in the saved order, new ones (added in a later version) last.
+    order = [s for s in config.get("lookup_order") or [] if s in album_info.SERVICES]
+    config["lookup_order"] = list(dict.fromkeys(order + list(album_info.DEFAULT_ORDER)))
+    config["lookup_off"] = [s for s in config.get("lookup_off") or [] if s in album_info.SERVICES]
     return config
 
 
-SECRET_KEYS = {"webhook_url": WEBHOOK_KEY, "anthropic_api_key": ANTHROPIC_KEY}  # config key -> .env key
+def lookup_order(config: dict) -> list[str]:
+    """The lookup services turned on, best first (album_info skips any without their key)."""
+    return [s for s in config["lookup_order"] if s not in config["lookup_off"]]
+
+
+# config key -> .env key
+SECRET_KEYS = {"webhook_url": WEBHOOK_KEY, "anthropic_api_key": ANTHROPIC_KEY, "discogs_token": DISCOGS_KEY}
 
 
 def save_config(config: dict) -> None:
@@ -590,6 +605,9 @@ class SettingsDialog(tk.Toplevel):
         self.api_key = tk.StringVar(value=config.get("anthropic_api_key", ""))
         self.album_info = tk.BooleanVar(value=config.get("album_info", False))
         self.confirm_lookup = tk.BooleanVar(value=config.get("confirm_lookup", True))
+        self.discogs_token = tk.StringVar(value=config.get("discogs_token", ""))
+        self.lookup_order = list(config["lookup_order"])
+        self.lookup_on = {s: tk.BooleanVar(value=s not in config["lookup_off"]) for s in self.lookup_order}
         self.recent_count = tk.StringVar(value=str(config.get("recent_count", RECENT_COUNT)))
         self.replay = tk.BooleanVar(value=config.get("replay_enabled", False))
         self.history = tk.StringVar()
@@ -633,29 +651,43 @@ class SettingsDialog(tk.Toplevel):
             command=lambda: self.auto_post.get() or self.post.set(True))
         self.auto_post_check.grid(row=6, column=1, sticky="w", pady=px(4), padx=px(6))
 
-        # The album comment: facts from MusicBrainz, written up by Claude (album_info.py).
+        # The album comment: facts from the lookup services, written up by Claude (album_info.py).
         ttk.Label(frm, text="Anthropic API key:").grid(row=7, column=0, sticky="w", pady=px(4))
         ttk.Entry(frm, textvariable=self.api_key, width=60, show="•").grid(row=7, column=1, sticky="ew", padx=px(6))
+        ttk.Label(frm, text="Discogs token:").grid(row=8, column=0, sticky="w", pady=px(4))
+        ttk.Entry(frm, textvariable=self.discogs_token, width=60, show="•").grid(
+            row=8, column=1, sticky="ew", padx=px(6))
         comment_box = ttk.Frame(frm)
-        comment_box.grid(row=8, column=1, sticky="w", pady=px(4), padx=px(6))
+        comment_box.grid(row=9, column=1, sticky="w", pady=px(4), padx=px(6))
         self.album_info_check = ttk.Checkbutton(
-            comment_box, text="Add an AI comment about the album to Discord posts (facts from MusicBrainz, "
-                              "written up by Claude)", variable=self.album_info)
+            comment_box, text="Add an AI comment about the album to Discord posts (facts from a music "
+                              "database, written up by Claude)", variable=self.album_info)
         self.album_info_check.pack(anchor="w")
         self.confirm_lookup_check = ttk.Checkbutton(
-            comment_box, text="Confirm the MusicBrainz search (artist and album) before posting",
+            comment_box, text="Confirm the album search (artist and album) before posting",
             variable=self.confirm_lookup)
         self.confirm_lookup_check.pack(anchor="w", padx=(px(22), 0), pady=(px(4), 0))
+        # The lookup services, best first: the first that finds the album wins, the rest are fallbacks.
+        sources = ttk.Frame(comment_box)
+        sources.pack(anchor="w", padx=(px(22), 0), pady=(px(6), 0))
+        self.sources_label = ttk.Label(sources, text="Look the album up on, in this order (the first "
+                                                     "that finds it is used, the rest are fallbacks):")
+        self.sources_label.pack(anchor="w")
+        self.sources_rows = ttk.Frame(sources)
+        self.sources_rows.pack(anchor="w", padx=(px(10), 0))
+        self.source_widgets: dict[str, tuple] = {}
+        self.build_sources()
 
         self.webhook.trace_add("write", lambda *_: self.update_discord_options())
         self.album_info.trace_add("write", lambda *_: self.update_discord_options())
         self.auto_post.trace_add("write", lambda *_: self.update_discord_options())
         self.api_key.trace_add("write", lambda *_: self.update_discord_options())
+        self.discogs_token.trace_add("write", lambda *_: self.update_sources())
         self.update_discord_options()
 
         ttk.Checkbutton(frm, text="Show “Replay” button (a random album you've already played, "
                                   "without changing the queue or the log)",
-                        variable=self.replay).grid(row=9, column=1, sticky="w", pady=px(4), padx=px(6))
+                        variable=self.replay).grid(row=10, column=1, sticky="w", pady=px(4), padx=px(6))
 
         # Random Pick! options. In "album" mode the artist weightings don't apply and are greyed out.
         # The two album-count weightings contradict each other, so ticking one greys out the other;
@@ -669,7 +701,7 @@ class SettingsDialog(tk.Toplevel):
         self.skip_recent = tk.BooleanVar(value=config.get("artist_skip_recent", False))
         self.skip_count = tk.StringVar(value=str(config.get("artist_skip_count", 10)))
         artist = ttk.LabelFrame(frm, text="Random pick mode", padding=px(8))
-        artist.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(px(10), 0))
+        artist.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(px(10), 0))
         ttk.Radiobutton(artist, text="Any album at random (every queued album has the same chance)",
                         variable=self.pick_mode, value="album",
                         command=self.update_artist_options).pack(anchor="w", pady=px(2))
@@ -707,7 +739,7 @@ class SettingsDialog(tk.Toplevel):
         self.update_artist_options()
 
         btns = ttk.Frame(frm)
-        btns.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(px(10), 0))
+        btns.grid(row=12, column=0, columnspan=3, sticky="ew", pady=(px(10), 0))
         ttk.Button(btns, text="Rebuild queue…", command=self.on_rebuild).pack(side="left")
         ttk.Label(btns, text=f"v{__version__}", foreground="gray").pack(side="left", padx=px(10))
         ttk.Button(btns, text="Save", command=self.on_save).pack(side="right", padx=px(4))
@@ -727,6 +759,7 @@ class SettingsDialog(tk.Toplevel):
         else:
             self.album_info_check.state(["disabled"])
         self.confirm_lookup_check.state(["!disabled"] if self.album_info.get() else ["disabled"])
+        self.update_sources()
         if not self.webhook.get().strip():
             self.post.set(False)
             self.auto_post.set(False)
@@ -739,6 +772,54 @@ class SettingsDialog(tk.Toplevel):
             self.post_check.state(["disabled"])
         else:
             self.post_check.state(["!disabled"])
+
+    def source_has_key(self, service: str) -> bool:
+        """Whether this lookup service can run: Discogs needs the token typed above."""
+        return album_info.SERVICES[service]["key"] != DISCOGS_KEY or bool(self.discogs_token.get().strip())
+
+    def build_sources(self):
+        """One row per lookup service, in rank order: its number, an on/off box, and ▲/▼ to move it."""
+        for child in self.sources_rows.winfo_children():
+            child.destroy()
+        self.source_widgets = {}
+        for rank, service in enumerate(self.lookup_order, 1):
+            row = ttk.Frame(self.sources_rows)
+            row.pack(anchor="w", pady=px(1))
+            ttk.Label(row, text=f"{rank}.", width=3).pack(side="left")
+            check = ttk.Checkbutton(row, text=album_info.SERVICES[service]["name"], width=14,
+                                    variable=self.lookup_on[service])
+            check.pack(side="left")
+            up = ttk.Button(row, text="▲", width=3, command=lambda s=service: self.move_source(s, -1))
+            up.pack(side="left")
+            down = ttk.Button(row, text="▼", width=3, command=lambda s=service: self.move_source(s, 1))
+            down.pack(side="left", padx=(px(2), 0))
+            note = ttk.Label(row, foreground="gray")
+            note.pack(side="left", padx=(px(8), 0))
+            self.source_widgets[service] = (check, up, down, note)
+        self.update_sources()
+
+    def move_source(self, service: str, step: int):
+        i = self.lookup_order.index(service)
+        j = i + step
+        if 0 <= j < len(self.lookup_order):
+            self.lookup_order[i], self.lookup_order[j] = self.lookup_order[j], self.lookup_order[i]
+            self.build_sources()
+
+    def update_sources(self):
+        """Grey out the service list with the comment off, the ends' ▲/▼, and Discogs without a
+        token (it keeps its tick, and is used once a token is added)."""
+        if not self.source_widgets:
+            return  # called by a trace before build_sources() ran
+        on = self.album_info.get()
+        self.sources_label.state(["!disabled"] if on else ["disabled"])
+        last = len(self.lookup_order) - 1
+        for i, service in enumerate(self.lookup_order):
+            check, up, down, note = self.source_widgets[service]
+            has_key = self.source_has_key(service)
+            check.state(["!disabled"] if on and has_key else ["disabled"])
+            up.state(["!disabled"] if on and i > 0 else ["disabled"])
+            down.state(["!disabled"] if on and i < last else ["disabled"])
+            note["text"] = "" if has_key else "needs a Discogs token (above)"
 
     def update_artist_options(self):
         """Grey out the artist weightings in album mode, whichever album-count weighting contradicts
@@ -799,6 +880,11 @@ class SettingsDialog(tk.Toplevel):
                                      "a whole number of at least 1.", parent=self)
                 return
             skip_count = 10  # option is off; keep a sane value for when it's turned on
+        if self.album_info.get() and not any(
+                self.lookup_on[s].get() and self.source_has_key(s) for s in self.lookup_order):
+            messagebox.showerror("Settings", "The AI comment needs at least one lookup service turned on "
+                                 "(Discogs also needs a token).", parent=self)
+            return
         self.result = {
             "library_dir": self.library.get().strip(),
             "csv_path": self.csv_path.get().strip(),
@@ -808,6 +894,9 @@ class SettingsDialog(tk.Toplevel):
             "anthropic_api_key": self.api_key.get().strip(),
             "album_info": self.album_info.get(),
             "confirm_lookup": self.confirm_lookup.get(),
+            "discogs_token": self.discogs_token.get().strip(),
+            "lookup_order": list(self.lookup_order),
+            "lookup_off": [s for s in self.lookup_order if not self.lookup_on[s].get()],
             "replay_enabled": self.replay.get(),
             "recent_count": recent_count,
             "pick_mode": self.pick_mode.get(),
@@ -989,14 +1078,16 @@ class SyncDialog(tk.Toplevel):
 
 
 class LookupDialog(tk.Toplevel):
-    """Confirm (or edit) the artist and album about to be searched on MusicBrainz for the AI comment.
+    """Confirm (or edit) the artist and album about to be searched for the AI comment, on the
+    lookup services named in sources ("MusicBrainz, then Discogs").
 
     result: (artist, album) to search, "skip" to post without a comment, or None to cancel the post.
     """
 
-    def __init__(self, parent: tk.Tk, artist_raw: str, album_raw: str, artist: str, album: str):
+    def __init__(self, parent: tk.Tk, artist_raw: str, album_raw: str, artist: str, album: str,
+                 sources: str):
         super().__init__(parent)
-        self.title("Look up on MusicBrainz")
+        self.title("Look up album info")
         self.transient(parent)
         self.resizable(True, False)
         self.result = None
@@ -1006,7 +1097,7 @@ class LookupDialog(tk.Toplevel):
         frm = ttk.Frame(self, padding=px(12))
         frm.pack(fill="both", expand=True)
         frm.columnconfigure(1, weight=1)
-        ttk.Label(frm, text="Before posting, the album is looked up on MusicBrainz for the AI comment. "
+        ttk.Label(frm, text=f"Before posting, the album is looked up on {sources} for the AI comment. "
                             "Check the search terms, or fix them if the folder name fooled the cleanup.",
                   wraplength=px(460), justify="left").grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(frm, text="Folder:", foreground="gray").grid(row=1, column=0, sticky="nw", pady=(px(10), 0))
@@ -1271,12 +1362,12 @@ class App:
         self.post_request = 0
         self.post_failed = False  # a post of the current pick has failed
         self.album_info_cache: dict[tuple[str, str], dict] = {}  # (artist, album) -> describe() result
-        # (artist, album) -> the MusicBrainz search terms the user typed in LookupDialog, so a
+        # (artist, album) -> the lookup search terms the user typed in LookupDialog, so a
         # Retry Post shows them again
         self.lookup_terms: dict[tuple[str, str], tuple[str, str]] = {}
-        # MusicBrainz can make a lookup wait ~30 s when it is busy; say so (called off the UI thread).
-        album_info.on_mb_retry = lambda seconds: self.root.after(
-            0, self.set_status, f"MusicBrainz is busy, retrying in {seconds} s...")
+        # A busy service can make a lookup wait ~30 s, and a miss falls back to the next service;
+        # say so on the status line (called off the UI thread).
+        album_info.on_status = lambda text: self.root.after(0, self.set_status, text)
         self.posted = False  # the current pick has been posted
         self.shown = None  # (artist, album, created, replayed) on the Up next card; see show_pick()
 
@@ -1865,7 +1956,7 @@ class App:
                     and (artist, album) not in self.album_info_cache)
 
     def confirm_album_info(self, artist: str, album: str) -> tuple[tuple[str, str] | None, bool] | None:
-        """On the UI thread, before a post: let the user check (or edit) the MusicBrainz search terms.
+        """On the UI thread, before a post: let the user check (or edit) the lookup's search terms.
 
         Returns None to cancel the post, else (terms, skip) for add_album_info(): terms are the
         user's edited (artist, album), or None to search the cleaned folder names as usual (with
@@ -1875,7 +1966,8 @@ class App:
             return None, False
         default = search_terms(artist, album)
         shown = self.lookup_terms.get((artist, album), default)
-        dlg = LookupDialog(self.root, artist, album, *shown)
+        sources = album_info.service_names(lookup_order(self.config)) or "the lookup services"
+        dlg = LookupDialog(self.root, artist, album, *shown, sources)
         self.root.wait_window(dlg)
         if dlg.result is None:
             self.set_status("Post cancelled.")
@@ -1902,17 +1994,19 @@ class App:
         if cached is None:
             self.root.after(0, self.set_status, "Looking up album info...")
             try:
-                result = describe_album(artist, album, api_key=key, terms=terms)
+                result = describe_album(artist, album, api_key=key, terms=terms,
+                                        order=lookup_order(self.config))
             except Exception as e:  # a lookup bug must never cost the post
                 result = {"facts": None, "comment": None, "error": str(e)}
             self.root.after(0, self.set_status, "Posting to Discord...")
             # Keep comments (a no-match album always gets one), so Retry Post doesn't ask again;
-            # retry errors such as MusicBrainz being down.
+            # retry errors such as every lookup service being down.
             if result["comment"]:
                 self.album_info_cache[(artist, album)] = result
             cached = result
         if cached["comment"]:
-            return with_comment(message, cached["comment"]), ""
+            source = (cached["facts"] or {}).get("source")
+            return with_comment(message, cached["comment"]), f" (album info from {source})" if source else ""
         return message, f" (no album comment: {cached['error']})"
 
     def show_cover(self, artist: str, album: str) -> None:

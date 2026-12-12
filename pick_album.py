@@ -38,9 +38,12 @@ ARTIST_FAVOR_WAIT = False  # favor artists whose oldest queued album has waited 
 # Both modes:
 ARTIST_SKIP_RECENT = 0      # skip artists of the last N picks in played.csv beside CSV_PATH (0 = off;
                             # only the GUI writes played.csv, so CLI picks aren't counted)
-# Add a short Claude comment, written from MusicBrainz facts, under the Discord post (album_info.py).
-# Needs ANTHROPIC_API_KEY in .env. Same as the GUI's Settings → "Add an AI comment about the album …".
+# Add a short Claude comment, checked against a lookup service's facts, under the Discord post
+# (album_info.py). Needs ANTHROPIC_API_KEY in .env. Same as the GUI's Settings → "Add an AI comment …".
 ALBUM_INFO = False
+# Lookup services for the comment, best first; the rest are fallbacks. "discogs" needs DISCOGS_TOKEN
+# in .env and is skipped without it. As in the GUI's Settings → "Look the album up on, in this order".
+LOOKUP_ORDER = ("musicbrainz", "discogs")
 
 if not WEBHOOK_URL:
     print(f"Error: {WEBHOOK_KEY} is not set. Add it to .env (see .env.example).")
@@ -193,9 +196,11 @@ print(f"{len(data)} albums remaining in queue.")
 # --- Post to Discord (with retry on 429) ---
 message = f"💿 Up Next: **{display_artist(artist)}** — *{display_album(album, artist)}*"
 if ALBUM_INFO:
+    import album_info
     from album_info import describe, with_comment
     print("Looking up album info...")
-    info = describe(artist, album)
+    album_info.on_status = lambda text: print(f"   {text}")
+    info = describe(artist, album, order=LOOKUP_ORDER)
     if info["comment"]:
         message = with_comment(message, info["comment"])
         print(f"   {info['comment']}\n")

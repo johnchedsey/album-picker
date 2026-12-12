@@ -18,6 +18,7 @@ ENV_PATH = (
 WEBHOOK_KEY = "DISCORD_WEBHOOK_URL"
 ANTHROPIC_KEY = "ANTHROPIC_API_KEY"  # album_info.py's Claude comment
 MUSICBRAINZ_CONTACT_KEY = "MUSICBRAINZ_CONTACT"  # optional, for album_info.py's MusicBrainz User-Agent
+DISCOGS_KEY = "DISCOGS_TOKEN"  # album_info.py's Discogs lookups (a personal access token)
 
 
 def read_env(path: Path = ENV_PATH) -> dict[str, str]:

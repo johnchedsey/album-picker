@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-album_info.py - a short Claude take on an album, kept honest by a MusicBrainz lookup.
+album_info.py - a short Claude take on an album, kept honest by a music database lookup.
 
 Used by the GUI (Settings → "Add an AI comment about the album to Discord posts") and by
 pick_album.py (ALBUM_INFO constant) to add a one- or two-sentence note under the Discord post.
@@ -8,22 +8,25 @@ pick_album.py (ALBUM_INFO constant) to add a one- or two-sentence note under the
 Pipeline:
     raw CSV artist/album strings
       -> clean_artist / clean_album   (strip folder-name noise, pull out a year)
-      -> MusicBrainz release-group + artist lookup (real facts: the guardrail)
+      -> album + artist lookup on the lookup services in the caller's order, the rest as
+         fallbacks (MusicBrainz, Discogs: real facts, the guardrail)
       -> Anthropic API (an opinion from Claude's own knowledge, checked against those facts)
 
 Secrets and contact info come from .env next to the scripts (see .env.example), or real
 environment variables of the same name:
     ANTHROPIC_API_KEY     - needed for the comment
+    DISCOGS_TOKEN         - a Discogs personal access token; Discogs is skipped without one
     MUSICBRAINZ_CONTACT   - optional email or URL for the MusicBrainz User-Agent (they ask for one)
 
 Usage (CLI):
     python album_info.py "Chesterfield Kings, the" "2024 - We're Still All The Same"
     python album_info.py "Chesterfield Kings, the" "2024 - We're Still All The Same" --facts   # no LLM call
+    python album_info.py "Coffin Break" "Coffin_Break-Revival-16BIT-WEB-FLAC-2025-SDR" --source discogs
 
 Usage (import):
     from album_info import describe
-    result = describe(artist, album)
-    result["facts"]    # dict of MusicBrainz facts, or None if no match
+    result = describe(artist, album, order=["discogs", "musicbrainz"])
+    result["facts"]    # dict of facts (with "source": "MusicBrainz" / "Discogs"), or None if no match
     result["comment"]  # str, or None if the LLM call failed / was skipped; with no match, a cheeky
                        # line about the album's obscurity (from Claude, or canned if that call fails)
     result["error"]    # short reason when there is no comment, else None
@@ -43,7 +46,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from envfile import ANTHROPIC_KEY, MUSICBRAINZ_CONTACT_KEY, get_env
+from envfile import ANTHROPIC_KEY, DISCOGS_KEY, MUSICBRAINZ_CONTACT_KEY, get_env
 from version import __version__
 
 # --- Config ---------------------------------------------------------------
@@ -54,8 +57,28 @@ MB_MIN_SCORE = 90       # search score (0-100) required to accept a match
 # Seconds to wait before each retry when MusicBrainz answers 503 (rate limiting or busy servers;
 # https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting gives no Retry-After): ~30 s in all.
 MB_RETRY_DELAYS = (2, 4, 8, 16)
-# Optional callback(seconds) called before each such retry, e.g. to show it on a status line.
-on_mb_retry = None
+
+DG_BASE = "https://api.discogs.com"
+DG_MIN_INTERVAL = 1.05  # 60 requests/minute with a token (a moving 60 s window)
+# Seconds to wait before each retry when Discogs answers 429 (over its rate limit).
+DG_RETRY_DELAYS = (5, 10, 20)
+# Formats that are never "the album" (bootlegs, video), and those that are.
+DG_BAD_FORMATS = {"Unofficial Release", "DVD", "DVD-Video", "Blu-ray", "VHS", "Interview"}
+DG_ALBUM_FORMATS = {"Album", "LP", "EP", "Mini-Album"}
+DG_ALBUM_TYPES = ("Album", "Mini-Album", "EP", "Single", "Compilation")  # album_type, first found
+DG_MAX_PROFILE = 700  # characters of the artist's Discogs bio passed to Claude
+
+# The lookup services, by id: tried in the order the caller gives (best first), the rest as
+# fallbacks. "key" is the .env key a service can't run without (None: works without one).
+SERVICES = {
+    "musicbrainz": {"name": "MusicBrainz", "key": None},
+    "discogs": {"name": "Discogs", "key": DISCOGS_KEY},
+}
+DEFAULT_ORDER = ("musicbrainz", "discogs")
+
+# Optional callback(text) for progress worth showing on a status line while a lookup runs
+# (a busy service being retried, a fallback to the next service). Called off the UI thread.
+on_status = None
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
@@ -74,9 +97,10 @@ SYSTEM_PROMPT = (
     "sits in their catalog, what it's known for, why it's worth a spin or what to listen for. "
     "Have an opinion. Don't recite release dates or years active unless that is genuinely the "
     "point.\n\n"
-    "The facts in the user message come from MusicBrainz and are your guardrail, not your "
-    "material. Use them to make sure you're thinking of the right artist (many bands share a "
-    "name: check the country, area, active years, and description), and never say anything that "
+    "The facts in the user message come from a music database (MusicBrainz or Discogs) and are "
+    "your guardrail, not your material. Use them to make sure you're thinking of the right "
+    "artist (many bands share a name: check the country, area, active years, label, and "
+    "description), and never say anything that "
     "contradicts them. If you don't actually know this artist, or can't tell whether what you "
     "remember is about this same one, don't invent specifics (songs, members, labels, history, "
     "reception); give a lighter take on the vibe their genres suggest instead, stated just as "
@@ -84,10 +108,10 @@ SYSTEM_PROMPT = (
     "Write only the comment itself, as the friend would post it. Never mention your own knowledge "
     "or its limits (no \"I can't speak to\", \"I don't know this one\", \"from what I "
     "remember\"), and no remarks about the comment itself. No hype words (\"masterpiece\", \"must-listen\"), no "
-    "emoji, no hashtags, and don't mention MusicBrainz or \"tags\"."
+    "emoji, no hashtags, and don't mention MusicBrainz, Discogs or \"tags\"."
 )
 
-# When MusicBrainz has never heard of the artist or album: a cheeky line about how obscure it is.
+# When no lookup service has heard of the artist or album: a cheeky line about how obscure it is.
 OBSCURE_PROMPT = (
     "Today's album pick, named in the user message, is so obscure that no music database has a "
     "record of the artist or the album. Write one short, punchy, cheeky sentence (under 25 words) "
@@ -99,9 +123,9 @@ OBSCURE_PROMPT = (
     "obscurity itself, for example about who could possibly own a copy or what it says about the "
     "person who picked it.\n\n"
     "Write only the sentence, as the friend would post it. No emoji, no hashtags, and don't "
-    "mention MusicBrainz."
+    "mention MusicBrainz or Discogs."
 )
-# Used when no MusicBrainz match and the obscurity line can't be written by Claude either.
+# Used when no service has a match and the obscurity line can't be written by Claude either.
 OBSCURE_FALLBACKS = (
     "Not even the internet has heard of this one, which makes you either a visionary or the only customer.",
     "This record is so underground it's basically a fossil.",
@@ -124,6 +148,11 @@ def _log(msg):
     # The windowed exe has no stderr; print() to a None stream is a no-op there.
     if sys.stderr:
         print(msg, file=sys.stderr)
+
+
+def _status(text):
+    if on_status:
+        on_status(text)
 
 
 # --- Cleaning raw CSV strings --------------------------------------------
@@ -388,8 +417,17 @@ _last_mb_call = 0.0
 _mb_lock = threading.Lock()  # the GUI can post (and so look up) from two threads at once
 
 
-class MusicBrainzError(Exception):
-    """MusicBrainz couldn't be asked (down, rate limiting, network): not the same as "no match"."""
+class LookupServiceError(Exception):
+    """A lookup service couldn't be asked (down, rate limiting, network, a rejected token): not
+    the same as "no match", so it never earns the obscurity comment."""
+
+
+class MusicBrainzError(LookupServiceError):
+    pass
+
+
+class DiscogsError(LookupServiceError):
+    pass
 
 
 def mb_get(path, params):
@@ -402,8 +440,8 @@ def mb_get(path, params):
     with _mb_lock:
         for attempt in range(len(MB_RETRY_DELAYS) + 1):
             gap = MB_RETRY_DELAYS[attempt - 1] if attempt else MB_MIN_INTERVAL
-            if attempt and on_mb_retry:
-                on_mb_retry(gap)
+            if attempt:
+                _status(f"MusicBrainz is busy, retrying in {gap} s...")
             wait = gap - (time.time() - _last_mb_call)
             if wait > 0:
                 time.sleep(wait)
@@ -475,12 +513,283 @@ def search_terms(artist_raw, album_raw):
     return candidates[0], (title_variants(title, candidates)[0] if title else "")
 
 
-def lookup_facts(artist_raw, album_raw, terms=None):
-    """Return a dict of facts from MusicBrainz, or None if nothing matched.
+def _mb_artist_record_facts(a):
+    """Facts from a MusicBrainz artist record (or search hit)."""
+    facts = {"artist": a.get("name")}
+    if a.get("type"):
+        facts["artist_type"] = a["type"]
+    if a.get("country"):
+        facts["artist_country"] = a["country"]
+    area = (a.get("area") or {}).get("name")
+    if area:
+        facts["artist_area"] = area
+    span = a.get("life-span") or {}
+    if span.get("begin"):
+        facts["artist_active"] = f"{span['begin']} - {span.get('end') or 'present'}"
+    if a.get("disambiguation"):
+        facts["artist_disambiguation"] = a["disambiguation"]
+    genres = _top_genres(a)
+    if genres:
+        facts["artist_genres"] = genres
+    return facts
 
+
+def mb_album_facts(candidates, variants):
+    """MusicBrainz facts about the album (and its artist), or None if it has no such album.
+    Variants after the first must match MusicBrainz's title word for word."""
+    for i, variant in enumerate(variants):
+        rg_hit = find_release_group(candidates, variant, exact=i > 0)
+        if rg_hit:
+            break
+    else:
+        return None
+    rg = mb_get_optional(f"release-group/{rg_hit['id']}", {"inc": "genres+tags+artist-credits"}) or rg_hit
+    facts = {"album": rg.get("title", variant), "album_title_searched": variant}
+    kinds = [k for k in [rg.get("primary-type")] + (rg.get("secondary-types") or []) if k]
+    if kinds:
+        facts["album_type"] = ", ".join(kinds)
+    if rg.get("first-release-date"):
+        facts["first_release_date"] = rg["first-release-date"]
+    genres = _top_genres(rg)
+    if genres:
+        facts["album_genres"] = genres
+    credits = rg.get("artist-credit") or rg_hit.get("artist-credit") or []
+    artist_id = credits[0].get("artist", {}).get("id") if credits else None
+    a = mb_get_optional(f"artist/{artist_id}", {"inc": "genres+tags"}) if artist_id else None
+    if a:
+        facts.update(_mb_artist_record_facts(a))
+    return facts
+
+
+def mb_artist_facts(candidates):
+    """MusicBrainz facts about the artist alone, or None if it doesn't know them."""
+    a_hit = find_artist(candidates)
+    if not a_hit:
+        return None
+    # The search hit has the basics (name, country, life span) if the full record won't load.
+    return _mb_artist_record_facts(mb_get_optional(f"artist/{a_hit['id']}", {"inc": "genres+tags"}) or a_hit)
+
+
+# --- Discogs ---------------------------------------------------------------
+# https://www.discogs.com/developers. Every request needs a token (DISCOGS_TOKEN). Search results
+# have no relevance score and aren't sorted by it (Nirvana's "Nevermind" lists an interview DVD
+# first), so matches are chosen here: same artist, same title words, no bootlegs or video, album
+# formats first, then the most-owned ("have"). The aim is the master (all versions of an album,
+# with the original year); a release stands in when it belongs to no master.
+
+_last_dg_call = 0.0
+_dg_lock = threading.Lock()
+
+
+def dg_get(path, params=None):
+    """GET a Discogs endpoint, rate limited. Returns parsed JSON; raises DiscogsError.
+    A 429 (over the rate limit) is retried after DG_RETRY_DELAYS."""
+    global _last_dg_call
+    token = get_env(DISCOGS_KEY).strip()
+    if not token:
+        raise DiscogsError(f"{DISCOGS_KEY} is not set")
+    url = f"{DG_BASE}{path}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
+    headers = {"User-Agent": f"AlbumPicker/{__version__}", "Authorization": f"Discogs token={token}",
+               "Accept": "application/json"}
+    with _dg_lock:
+        for attempt in range(len(DG_RETRY_DELAYS) + 1):
+            gap = DG_RETRY_DELAYS[attempt - 1] if attempt else DG_MIN_INTERVAL
+            if attempt:
+                _status(f"Discogs is busy, retrying in {gap} s...")
+            wait = gap - (time.time() - _last_dg_call)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15) as res:
+                    return json.load(res)
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < len(DG_RETRY_DELAYS):
+                    continue
+                error = ("Discogs rejected the token (HTTP 401)" if e.code == 401
+                         else f"Discogs HTTP {e.code}")
+            except Exception as e:
+                error = f"Discogs request failed: {e}"
+            finally:
+                _last_dg_call = time.time()
+            _log(f"{error} for {path}")
+            raise DiscogsError(error)
+
+
+def dg_get_optional(path, params=None):
+    """dg_get() for extra detail the caller can do without: None instead of an error."""
+    try:
+        return dg_get(path, params)
+    except DiscogsError:
+        return None
+
+
+def _dg_name(name):
+    """A Discogs artist or label name without its "(2)" disambiguation number or "*" (an
+    alternative name on the release)."""
+    return re.sub(r"\s*\(\d+\)$", "", (name or "").strip()).rstrip("*").strip()
+
+
+def _dg_norm_artist(name):
+    toks = _tokens(_dg_name(name))
+    if toks[:1] == ["the"]:
+        toks = toks[1:]
+    return ["various"] if " ".join(toks) in ("various", "various artists") else toks
+
+
+def _dg_artist_ok(credit, candidates):
+    """Whether a search result's artist credit ("A & B", "A, B") names one of the candidates."""
+    wanted = [_dg_norm_artist(c) for c in candidates]
+    pieces = [credit] + re.split(r"\s*(?:,|&|/|\+|\bVs\.?|\bfeat\.?|\bFeaturing)\s*", credit)
+    return any(_dg_norm_artist(p) in wanted for p in pieces if p.strip())
+
+
+def _dg_title_ok(found, title):
+    """Same title words, also with a trailing bracketed note on Discogs' side dropped."""
+    want = _tokens(title)
+    return bool(want) and (_tokens(found) == want
+                           or _tokens(re.sub(r"\s*[\(\[][^\)\]]*[\)\]]\s*$", "", found)) == want)
+
+
+def _dg_matches(results, candidates, title):
+    """Search results for this album, best first. A result's title is "Artist - Title"."""
+    found = []
+    for r in results:
+        credit, sep, found_title = r.get("title", "").partition(" - ")
+        if not sep or set(r.get("format") or []) & DG_BAD_FORMATS:
+            continue
+        if _dg_artist_ok(credit, candidates) and _dg_title_ok(found_title, title):
+            found.append(r)
+    return sorted(found, reverse=True, key=lambda r: (
+        bool(set(r.get("format") or []) & DG_ALBUM_FORMATS), (r.get("community") or {}).get("have", 0)))
+
+
+def dg_find_album(candidates, variants):
+    """("master" or "release", id, the matching search result, the title searched), or None."""
+    for title in variants:
+        for artist in candidates:
+            params = {"artist": artist, "release_title": title, "per_page": 50}
+            masters = dg_get("/database/search", {**params, "type": "master"}).get("results", [])
+            found = _dg_matches(masters, candidates, title)
+            if found:
+                return "master", found[0]["id"], found[0], title
+            releases = dg_get("/database/search", {**params, "type": "release"}).get("results", [])
+            found = _dg_matches(releases, candidates, title)
+            if found:
+                in_master = [r for r in found if r.get("master_id")]
+                if in_master:
+                    return "master", in_master[0]["master_id"], in_master[0], title
+                return "release", found[0]["id"], found[0], title
+    return None
+
+
+def _dg_clean_profile(text):
+    """A Discogs bio as plain text: its markup ([a=Name], [l123], [url=...]x[/url], [b]) removed,
+    cut to DG_MAX_PROFILE characters at a sentence end where possible."""
+    text = re.sub(r"\[[alm]=([^\]]+)\]", r"\1", text or "")            # [a=Name], [l=Label]
+    text = re.sub(r"\[url=[^\]]*\]([^\[]*)\[/url\]", r"\1", text)
+    text = re.sub(r"\[/?[a-z]+\d*\]", "", text)                          # [a123], [b], [/i]
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > DG_MAX_PROFILE:
+        cut = text[:DG_MAX_PROFILE]
+        end = cut.rfind(". ")
+        text = cut[:end + 1] if end > DG_MAX_PROFILE // 2 else cut.rstrip() + "…"
+    return text
+
+
+def _dg_artist_record_facts(a):
+    """Facts from a Discogs artist record."""
+    facts = {"artist": _dg_name(a.get("name"))}
+    if a.get("realname") and a["realname"] != a.get("name"):
+        facts["artist_real_name"] = a["realname"]
+    members = [_dg_name(m["name"]) for m in a.get("members") or [] if m.get("active", True)]
+    if members:
+        facts["artist_members"] = members[:8]
+    profile = _dg_clean_profile(a.get("profile"))
+    if profile:
+        facts["artist_profile"] = profile
+    return facts
+
+
+def dg_album_facts(candidates, variants):
+    """Discogs facts about the album (and its artist), or None if it has no such album."""
+    hit = dg_find_album(candidates, variants)
+    if not hit:
+        return None
+    kind, item_id, result, title = hit
+    master = dg_get_optional(f"/masters/{item_id}") if kind == "master" else None
+    release_id = (master or {}).get("main_release") if kind == "master" else item_id
+    release = dg_get_optional(f"/releases/{release_id}") if release_id else None
+    record = master or release or {}
+    facts = {"album": record.get("title") or result["title"].partition(" - ")[2],
+             "album_title_searched": title}
+    formats = [d for f in (release or {}).get("formats") or [] for d in [f.get("name")] + (f.get("descriptions") or [])]
+    kinds = [t for t in DG_ALBUM_TYPES if t in (formats or result.get("format") or [])]
+    if kinds:
+        facts["album_type"] = kinds[0]
+    if record.get("year"):  # the master's year is the original release, not a reissue's
+        facts["first_release_date"] = str(record["year"])
+    genres = list(dict.fromkeys((record.get("genres") or []) + (record.get("styles") or [])))
+    if genres:
+        facts["album_genres"] = genres
+    labels = [_dg_name(l.get("name")) for l in (release or {}).get("labels") or []]
+    if labels:
+        facts["album_label"] = labels[0]
+    if (release or {}).get("country"):
+        facts["album_country"] = release["country"]
+    credit = (record.get("artists") or [{}])[0]
+    if credit.get("id") and _dg_norm_artist(credit.get("name", "")) != ["various"]:
+        a = dg_get_optional(f"/artists/{credit['id']}")
+        if a:
+            facts.update(_dg_artist_record_facts(a))
+    facts.setdefault("artist", _dg_name(credit.get("name")) or result["title"].partition(" - ")[0])
+    return facts
+
+
+def dg_artist_facts(candidates):
+    """Discogs facts about the artist alone, or None if it doesn't know them. Same-named artists
+    are told apart only by Discogs' "(2)" numbers, so this takes the first one listed. Not for
+    compilations: Discogs' "Various Artists" is a real (mis-credited) artist."""
+    for artist in candidates:
+        if _dg_norm_artist(artist) == ["various"]:
+            return None
+        results = dg_get("/database/search", {"q": artist, "type": "artist", "per_page": 10}).get("results", [])
+        for r in results:
+            if _dg_norm_artist(r.get("title", "")) == _dg_norm_artist(artist):
+                a = dg_get_optional(f"/artists/{r['id']}")
+                return _dg_artist_record_facts(a) if a else {"artist": _dg_name(r["title"])}
+    return None
+
+
+# --- Ranked lookup ------------------------------------------------------------
+
+LOOKUPS = {  # service id -> (album facts, artist-only facts)
+    "musicbrainz": (mb_album_facts, mb_artist_facts),
+    "discogs": (dg_album_facts, dg_artist_facts),
+}
+
+
+def available_services(order=None):
+    """The service ids to try, best first: those in order (default DEFAULT_ORDER) that exist and
+    have their key set (Discogs needs DISCOGS_TOKEN)."""
+    return [s for s in dict.fromkeys(DEFAULT_ORDER if order is None else order)
+            if s in SERVICES and (not SERVICES[s]["key"] or get_env(SERVICES[s]["key"]).strip())]
+
+
+def service_names(order=None):
+    """"MusicBrainz, then Discogs" for the services available(order); "" if none are."""
+    return ", then ".join(SERVICES[s]["name"] for s in available_services(order))
+
+
+def lookup_facts(artist_raw, album_raw, terms=None, order=None):
+    """Return a dict of facts about the album, or None if no service knows it.
+
+    The album is looked up on each service in order (see available_services()); the first that
+    finds it wins, the rest are fallbacks. If none has the album, the first service that knows
+    the artist gives artist-only facts. facts["source"] names the service the facts came from.
     terms: (artist, album) to search exactly as given, instead of the cleaned folder names and
     their variants; an empty album looks up the artist only.
-    Raises MusicBrainzError when a search can't be made, so an outage isn't mistaken for "no match".
+    Raises LookupServiceError when nothing was found and a service couldn't be asked (or none is
+    available), so an outage isn't mistaken for "no match".
     """
     candidates = clean_artist_candidates(artist_raw)
     title, year = clean_album(album_raw, candidates)
@@ -488,64 +797,42 @@ def lookup_facts(artist_raw, album_raw, terms=None):
     if terms:
         artist, title = (t.strip() for t in terms)
         candidates, variants = [artist], ([title] if title else [])
+    services = available_services(order)
+    if not services:
+        raise LookupServiceError("no lookup service is turned on (Discogs needs a token)")
 
-    facts = {}
-    artist_id = None
+    errors = {}
 
-    # 1. Try the specific album.
-    rg_hit = None
-    for i, variant in enumerate(variants):
-        rg_hit = find_release_group(candidates, variant, exact=i > 0)
-        if rg_hit:
-            title = variant
-            break
-    if rg_hit:
-        rg = mb_get_optional(
-            f"release-group/{rg_hit['id']}",
-            {"inc": "genres+tags+artist-credits"},
-        ) or rg_hit
-        facts["album"] = rg.get("title", title)
-        kinds = [k for k in [rg.get("primary-type")] + (rg.get("secondary-types") or []) if k]
-        if kinds:
-            facts["album_type"] = ", ".join(kinds)
-        if rg.get("first-release-date"):
-            facts["first_release_date"] = rg["first-release-date"]
-        genres = _top_genres(rg)
-        if genres:
-            facts["album_genres"] = genres
-        credits = rg.get("artist-credit") or rg_hit.get("artist-credit") or []
-        if credits:
-            artist_id = credits[0].get("artist", {}).get("id")
+    def ask(service, step):
+        try:
+            return LOOKUPS[service][step](candidates, *([variants] if step == 0 else []))
+        except LookupServiceError as e:
+            errors[service] = str(e)
+            return None
 
-    # 2. Artist-level info (also the fallback when the album wasn't found).
-    a_hit = None
-    if not artist_id:
-        a_hit = find_artist(candidates)
-        artist_id = a_hit["id"] if a_hit else None
-
-    if artist_id:
-        # The search hit has the basics (name, country, life span) if the full record won't load.
-        a = mb_get_optional(f"artist/{artist_id}", {"inc": "genres+tags"}) or a_hit or {}
-        if a:
-            facts["artist"] = a.get("name")
-            if a.get("type"):
-                facts["artist_type"] = a["type"]
-            if a.get("country"):
-                facts["artist_country"] = a["country"]
-            area = (a.get("area") or {}).get("name")
-            if area:
-                facts["artist_area"] = area
-            span = a.get("life-span") or {}
-            if span.get("begin"):
-                facts["artist_active"] = f"{span['begin']} - {span.get('end') or 'present'}"
-            if a.get("disambiguation"):
-                facts["artist_disambiguation"] = a["disambiguation"]
-            genres = _top_genres(a)
-            if genres:
-                facts["artist_genres"] = genres
-
+    facts, source = None, None
+    if variants:
+        for n, service in enumerate(services):
+            if n:
+                prev = services[n - 1]
+                _status(f"{SERVICES[prev]['name']} {'failed' if prev in errors else 'has no match'}, "
+                        f"trying {SERVICES[service]['name']}...")
+            facts = ask(service, 0)
+            if facts:
+                source = service
+                break
+    if not facts:  # nobody has the album: the artist alone, from a service that answered
+        for service in services:
+            if service not in errors:
+                facts = ask(service, 1)
+                if facts:
+                    source = service
+                    break
     if not facts:
+        if errors:
+            raise LookupServiceError("; ".join(errors.values()))
         return None
+    facts["source"] = SERVICES[source]["name"]
     facts.setdefault("album_title_searched", title)
     if year:
         facts.setdefault("year_from_filename", year)
@@ -561,7 +848,7 @@ def write_comment(facts, api_key=None):
 
 
 def write_obscure_comment(artist_raw, album_raw, api_key=None, terms=None):
-    """A cheeky one-liner about an album MusicBrainz doesn't know: from Claude if it can, else a
+    """A cheeky one-liner about an album no lookup service knows: from Claude if it can, else a
     canned line, so there's always a comment. Returns (comment, error from Claude or None)."""
     artist, title = (t.strip() for t in terms) if terms else search_terms(artist_raw, album_raw)
     names = {"artist": artist or artist_raw, "album": title or album_raw}
@@ -624,23 +911,24 @@ def ask_claude(system, user, api_key=None):
 
 # --- Public entry points --------------------------------------------------
 
-def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None):
+def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, order=None):
     """Look up facts and (optionally) generate a comment.
 
     terms: (artist, album) to search exactly as given (the user edited them); see lookup_facts().
+    order: lookup service ids, best first (default DEFAULT_ORDER); see available_services().
 
     Returns {"facts": dict | None, "comment": str | None, "error": str | None}.
-    If MusicBrainz finds nothing, the comment is a cheeky line about the album's obscurity
-    (write_obscure_comment(), never None) and facts stays None. If MusicBrainz can't be reached,
-    there is no comment and error says why (it might be a well-known album).
+    If no service finds anything, the comment is a cheeky line about the album's obscurity
+    (write_obscure_comment(), never None) and facts stays None. If a service can't be reached
+    and none found anything, there is no comment and error says why (it might be a well-known album).
     """
     try:
-        facts = lookup_facts(artist_raw, album_raw, terms)
-    except MusicBrainzError as e:
+        facts = lookup_facts(artist_raw, album_raw, terms, order)
+    except LookupServiceError as e:
         return {"facts": None, "comment": None, "error": str(e)}
     if facts is None:
         if not use_llm:
-            return {"facts": None, "comment": None, "error": "no MusicBrainz match"}
+            return {"facts": None, "comment": None, "error": f"no match on {service_names(order)}"}
         comment, _ = write_obscure_comment(artist_raw, album_raw, api_key, terms)
         return {"facts": None, "comment": comment, "error": None}
     if not use_llm:
@@ -662,14 +950,20 @@ def with_comment(message, comment):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="MusicBrainz lookup + Claude comment for an album.")
+    ap = argparse.ArgumentParser(description="Album lookup (MusicBrainz, Discogs) + Claude comment for an album.")
     ap.add_argument("artist", help="Artist string as it appears in the CSV")
     ap.add_argument("album", help="Album string as it appears in the CSV")
-    ap.add_argument("--facts", action="store_true", help="Print MusicBrainz facts only; skip the LLM call")
+    ap.add_argument("--facts", action="store_true", help="Print the looked-up facts only; skip the LLM call")
+    ap.add_argument("--source", action="append", choices=list(SERVICES),
+                    help="Lookup service to use; repeat to rank several (default: %s)" % ", ".join(DEFAULT_ORDER))
     args = ap.parse_args()
 
-    result = describe(args.artist, args.album, use_llm=not args.facts)
+    global on_status
+    on_status = _log
+    result = describe(args.artist, args.album, use_llm=not args.facts, order=args.source)
     print(json.dumps(result["facts"], indent=2, ensure_ascii=False))
+    if args.facts and result["error"]:
+        print(f"\n({result['error']})")
     if not args.facts:
         print("\n" + (result["comment"] or f"(no comment: {result['error']})"))
 
