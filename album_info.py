@@ -235,11 +235,15 @@ def _strip_trailing_format(s):
 
 def _artist_prefixes(artist_candidates):
     """Artist spellings to strip from the front of a title, longest first ("various artists" before
-    "various"), with and without a leading "The" ("Ridiculous Trio - ..." for "Ridiculous Trio, the")."""
+    "various"), with and without a leading "The" ("Ridiculous Trio - ..." for "Ridiculous Trio, the"),
+    and a person's name the other way round ("sudden, nikki. ..." for "Nikki Sudden")."""
     prefixes = []
     for a in artist_candidates:
         a = a.replace("_", " ").strip()  # like the album name ("din_fiv")
-        for p in (a, re.sub(r"^the\s+", "", a, flags=re.I)):
+        words = a.split()
+        last_first = (f"{words[-1]}, {' '.join(words[:-1])}"
+                      if 2 <= len(words) <= 3 and "," not in a and words[0].lower() != "the" else "")
+        for p in (a, re.sub(r"^the\s+", "", a, flags=re.I), last_first):
             if p and p.lower() not in {x.lower() for x in prefixes}:
                 prefixes.append(p)
     return sorted(prefixes, key=len, reverse=True)
@@ -284,6 +288,8 @@ def clean_album(raw, artist_candidates):
     "Denali-The_Instinct-CD-FLAC-2003-401"              -> ("The Instinct", "2003")
     "[BLACKEST034] Raspberry Bulbs - Privacy (2014)"    -> ("Privacy", "2014")
     "Okkultokrati - La Ilden Lyse - 2020"               -> ("La Ilden Lyse", "2020")
+    "Stormwitch2002 - Dance With Witches"               -> ("Dance With Witches", "2002")
+    "sudden, nikki.  [2012] playing with fire"          -> ("playing with fire", "2012")  (Nikki Sudden)
     """
     s = raw.replace("_", " ").strip()
     year = None
@@ -345,12 +351,12 @@ def clean_album(raw, artist_candidates):
             keep_year(m.group(1))
             s = s[m.end():]
         for a in prefixes:
-            # Separator: a dash, the gap a removed "[2021]" left, or a space before a year; not a
-            # lone space, so "The Ridiculous Trio Plays The Stooges" survives (title_variants()
-            # tries the title without it too). Only strip if something is left, so self-titled
-            # albums ("Sugar Wounds") survive.
+            # Separator: a dash, the gap a removed "[2021]" left, or a year, after a space or none
+            # ("Stormwitch2002 - ..."); not a lone space, so "The Ridiculous Trio Plays The Stooges"
+            # survives (title_variants() tries the title without it too). Only strip if something
+            # is left, so self-titled albums ("Sugar Wounds") survive.
             stripped = strip_if_left(
-                rf"^\s*{re.escape(a)}\.?(?:\s*[-–—:]\s*|\s{{2,}}|\s+(?={YEAR_RE}\b))", s, re.I)
+                rf"^\s*{re.escape(a)}\.?(?:\s*[-–—:]\s*|\s{{2,}}|\s*(?={YEAR_RE}\b))", s, re.I)
             if stripped != s:
                 s = stripped
                 break
