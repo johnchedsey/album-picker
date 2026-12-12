@@ -1186,7 +1186,16 @@ class App:
         ttk.Label(text, textvariable=self.length_var, foreground="gray").pack(anchor="w")
         # Shown after a pick (if Discord posting is on); becomes "Retry Post" if the post fails.
         # With auto-post on it only appears once a post has failed.
-        self.post_btn = ttk.Button(text, text="Post To Discord", command=self.post_current)
+        self.post_row = ttk.Frame(text)
+        self.post_btn = ttk.Button(self.post_row, text="Post To Discord", command=self.post_current)
+        self.post_btn.pack(side="left", ipadx=px(4))
+        # Spinner right of the button while a post (and its album info lookup) runs; see set_posting().
+        size, line = px(18), px(2)
+        self.spinner = tk.Canvas(self.post_row, width=size, height=size, highlightthickness=0, bd=0)
+        self.spinner_arc = self.spinner.create_arc(
+            line, line, size - line, size - line, start=90, extent=270,
+            style="arc", width=line, outline="#0078d4")
+        self.spinner_job = None
         self.post_message = None  # Discord message for the current pick
         self.post_request = 0
         self.post_failed = False  # a post of the current pick has failed
@@ -1637,6 +1646,7 @@ class App:
         self.post_request += 1  # ignore results of a post still running for the previous pick
         self.post_failed = failed
         self.posted = posted
+        self.set_posting(False)
         if posted:
             self.post_btn.configure(text="Posted to Discord ✓")
             self.post_btn.state(["disabled"])
@@ -1685,6 +1695,7 @@ class App:
         self.post_message = None
         self.post_request += 1  # ignore a post still running
         self.post_failed = False
+        self.set_posting(False)
         self.update_post_button()
 
     def update_post_button(self) -> None:
@@ -1697,9 +1708,27 @@ class App:
         else:
             wanted = self.config["post_to_discord"]
         if self.post_message and self.config["webhook_url"] and wanted:
-            self.post_btn.pack(anchor="w", pady=(px(8), 0), ipadx=px(4))
+            self.post_row.pack(anchor="w", pady=(px(8), 0))
         else:
-            self.post_btn.pack_forget()
+            self.post_row.pack_forget()
+
+    def set_posting(self, on: bool) -> None:
+        """Show (spinning) or hide the spinner right of the Post To Discord button."""
+        if self.spinner_job:
+            self.root.after_cancel(self.spinner_job)
+            self.spinner_job = None
+        if not on:
+            self.spinner.pack_forget()
+            return
+        background = ttk.Style().lookup("TFrame", "background") or self.root.cget("background")
+        self.spinner.configure(background=background)
+        self.spinner.pack(side="left", padx=(px(8), 0))
+
+        def spin(angle):
+            self.spinner.itemconfigure(self.spinner_arc, start=angle)
+            self.spinner_job = self.root.after(40, spin, (angle - 15) % 360)  # clockwise
+
+        spin(90)
 
     def post_current(self) -> None:
         """Post the current pick to Discord off the UI thread; on failure the button becomes Retry Post."""
@@ -1711,7 +1740,9 @@ class App:
             return
         message, request = self.post_message, self.post_request
         artist, album = self.shown[:2]
+        self.post_btn.configure(text="Posting to Discord")
         self.post_btn.state(["disabled"])
+        self.set_posting(True)
         self.set_status("Posting to Discord...")
 
         def worker():
@@ -1722,7 +1753,8 @@ class App:
         def done(ok, status):
             self.set_status(status)
             if request != self.post_request:
-                return  # a new album was picked meanwhile
+                return  # a new album was picked meanwhile (show_pick() already reset the button)
+            self.set_posting(False)
             if ok:
                 self.posted = True
                 self.post_btn.configure(text="Posted to Discord ✓")
@@ -1748,8 +1780,9 @@ class App:
             except Exception as e:  # a lookup bug must never cost the post
                 result = {"facts": None, "comment": None, "error": str(e)}
             self.root.after(0, self.set_status, "Posting to Discord...")
-            # Keep comments and "not on MusicBrainz", so Retry Post doesn't ask again; retry other errors.
-            if result["comment"] or result["facts"] is None:
+            # Keep comments (a no-match album always gets one), so Retry Post doesn't ask again;
+            # retry errors such as MusicBrainz being down.
+            if result["comment"]:
                 self.album_info_cache[(artist, album)] = result
             cached = result
         if cached["comment"]:
