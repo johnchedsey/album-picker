@@ -155,8 +155,9 @@ def clean_artist_candidates(raw):
     "Bouncing Souls, the" -> ["The Bouncing Souls", "Bouncing Souls, the"]
     "Cruise, Julee"       -> ["Cruise, Julee", "Julee Cruise"]
     "Various"             -> ["Various Artists", "Various"]  (MusicBrainz's name for compilations)
+    "Tyrant [3]"          -> ["Tyrant"]  (a number telling same-named artists apart, Discogs style)
     """
-    raw = raw.strip()
+    raw = re.sub(r"\s*[\[\(]\s*\d+\s*[\]\)]$", "", raw.strip()) or raw.strip()
     candidates = []
     m = re.match(r"^(.*),\s*(the|a|an)$", raw, re.I)
     if raw.lower() in VARIOUS_ARTISTS:
