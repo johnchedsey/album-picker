@@ -166,12 +166,24 @@ NOISE_TOKENS = {
     "aac", "alac", "ogg", "opus", "khz", "kbps", "bit", "bits", "rip", "rerip", "repack",
     "retail", "promo", "advance", "digipak", "edition", "expanded", "limited", "self", "released",
     "album", "single", "pbthal",  # PBTHAL: a vinyl-rip group's tag
+    "image",  # "(image+.cue)": a whole-disc rip
 }
 # Words that only ever describe the files, so a bracketed group holding one is dropped even when
 # it has other words too: "[2020 Modern Harmonic WEB 24-48]", "(Web, Self Released)".
 FORMAT_TOKENS = {
     "flac", "mp3", "web", "lossless", "aac", "alac", "wav", "ogg", "opus", "cbr", "vbr",
-    "v0", "v2", "320", "khz", "kbps", "bit", "bits", "rip", "rerip",
+    "v0", "v2", "320", "khz", "kbps", "bit", "bits", "rip", "rerip", "cue",
+}
+# Countries (names and the codes folder names use) that tag an artist or a release: "[FIN]",
+# "(usa)", and the second part of a tagger's "<date> - Title - Country - Label - Catalog#" name.
+# Codes that are also words ("it", "be", "de", "es") are left out.
+COUNTRIES = {
+    "us", "usa", "uk", "gb", "eu", "europe", "fin", "finland", "swe", "sweden", "nor", "norway",
+    "ger", "germany", "jp", "jpn", "japan", "fr", "france", "italy", "spain", "nl", "netherlands",
+    "belgium", "can", "canada", "au", "aus", "australia", "nz", "new zealand", "br", "brazil",
+    "mex", "mexico", "india", "russia", "poland", "greece", "chile", "argentina", "denmark", "austria",
+    "switzerland", "ireland", "scotland", "england", "portugal", "israel", "turkey", "china",
+    "korea", "indonesia", "peru", "colombia", "czech republic", "hungary", "iceland",
 }
 # Label words: noise inside brackets ("[BEC Recordings]"), but titles can end in them.
 LABEL_TOKENS = {"records", "recordings"}
@@ -224,12 +236,20 @@ def _is_catalog_number(s, min_digits=2):
             and not re.fullmatch(rf"[A-Za-z]+\s+{YEAR_RE}", s))
 
 
+def _is_country(s):
+    """A country, or several: "US", "New Zealand", "USA & Canada"."""
+    parts = [p for p in re.split(r"\s*(?:&|/|,|\band\b)\s*", s.strip().lower()) if p]
+    return bool(parts) and all(p in COUNTRIES for p in parts)
+
+
 def _is_noise_group(content):
     """A bracketed group that isn't part of the title: only noise words and numbers ("[flac, cd]",
     "(2016)"), any file-format word ("[44100 khz 16 bits]"), a barcode ("{Label, 4251804198011}"),
     or a catalog number, also after a year and format ("[1997 CD - AMREP 065]")."""
     if _is_catalog_number(content):
         return True  # "[BLACKEST034]", "(COY284-23)", "{SOM 876D}"
+    if _is_country(content):
+        return True  # "Kaarne [FIN] - ...", "(us) 2020 - Doomfall"
     head, sep, tail = content.rpartition(" - ")
     if sep and _is_catalog_number(tail, 1) and _tokens(head) and all(
             _is_noise_token(t) or t == "inch" for t in _tokens(head)):
@@ -286,7 +306,10 @@ def _artist_prefixes(artist_candidates):
         words = a.split()
         last_first = (f"{words[-1]}, {' '.join(words[:-1])}"
                       if 2 <= len(words) <= 3 and "," not in a and words[0].lower() != "the" else "")
-        for p in (a, re.sub(r"^the\s+", "", a, flags=re.I), last_first):
+        has_the = len(words) > 1 and words[0].lower() == "the"
+        the_after = f"{' '.join(words[1:])} (The)" if has_the else ""  # "Adverts (The) - ..."
+        the_added = f"The {a}" if words and not has_the else ""         # "The Dead C - ..." for "Dead C"
+        for p in (a, re.sub(r"^the\s+", "", a, flags=re.I), last_first, the_after, the_added):
             if p and p.lower() not in {x.lower() for x in prefixes}:
                 prefixes.append(p)
     return sorted(prefixes, key=len, reverse=True)
@@ -366,9 +389,21 @@ def clean_album(raw, artist_candidates):
     "1988 - Face The Aggression [1996 - GMM110] (FLAC)" -> ("Face The Aggression", "1988")
     "Neniam Konfidu Al La Ŝtato LP"                     -> ("Neniam Konfidu Al La Ŝtato", None)
     "Aephanemer - 2025 - Utopie [CD-FLAC}] {NPR1355DP}" -> ("Utopie", "2025")
+    "2000-04] Hot And Informed"                         -> ("Hot And Informed", "2000")
+    "1993-04-08 - Robot World - New Zealand - Flying Nun Records - FNCD259" -> ("Robot World", "1993")
+    "Kaarne [FIN] - [2022] Rubicon"                     -> ("Rubicon", "2022")
+    "Abramelin - [Album] - 1995 - FLAC"                 -> ("Abramelin", "1995")  (self-titled)
     """
     s = raw.replace("_", " ").strip()
     year = None
+
+    # A tagger's "<date> - Title - Country - Label - Catalog#" name: keep the date and the title
+    # ("2024-09-13 - Hysterical Strength - UK - So Recordings - SOAK520"; the country can be blank).
+    m = re.match(r"^\s*(\d{4}(?:[-.]\w\w){0,2})\s+-\s+(.*)$", s)
+    if m:
+        parts = re.split(r" [-–—] ", m.group(2))
+        if len(parts) >= 3 and parts[0].strip() and (not parts[1].strip() or _is_country(parts[1])):
+            s = f"{m.group(1)} - {parts[0].strip()}"
 
     prefixes = _artist_prefixes(artist_candidates)
     artist_names = {p.lower() for p in prefixes}
@@ -406,6 +441,7 @@ def clean_album(raw, artist_candidates):
 
     s = _drop_unpaired_brackets(s)  # "Utopie [CD-FLAC}]" left "Utopie ]"
     s = re.sub(r"(?<=\S)-\s+-(?=\S)", "-", s)  # "Demolition-(COY284-23)-REMASTERED" left "- -"
+    s = re.sub(r"\s+[-–—](?:\s+[-–—])+\s+", " - ", s)  # "Abramelin - [Album] - 1995" left " - - "
     s, found = _strip_scene_tail(s.strip())
     if found:
         keep_year(found)
@@ -415,27 +451,35 @@ def clean_album(raw, artist_candidates):
         stripped = re.sub(pattern, "", text, count=1, flags=flags)
         return stripped if _has_real_text(stripped) else text
 
-    # Trailing tags: " - 2020", " - FLAC", " LP" (also "mini LP", "split LP"), a 7"/10"/12" size.
+    # Trailing tags: " - 2020", " - 2002.", " - FLAC", ".flac", " LP" (also "mini LP", "split LP"),
+    # a 7"/10"/12" size; and a comma a removed group left ("FLAC (image+.cue), lossless").
     for _ in range(3):
-        m = re.search(rf"\s+[-–—]\s*({YEAR_RE})\s*$", s)
+        s = re.sub(r"[\s,;\-–—]+$", "", s)  # "Abramelin - 1995 - FLAC" leaves "- 1995 -" once FLAC goes
+        m = re.search(rf"\s+[-–—]\s*({YEAR_RE})\.?\s*$", s)
         if m and s[:m.start()].strip(" -_."):
             keep_year(m.group(1))
             s = s[:m.start()]
         s = _strip_trailing_format(s)
-        s = strip_if_left(r"[\s\-]+(flac|mp3|web|cd|(?:(?:mini|split)[\s-]*)?lp)\s*$", s, re.I)
+        s = strip_if_left(r"[\s\-.]+(flac|mp3|web|cd|(?:(?:mini|split)[\s-]*)?lp)\s*$", s, re.I)
         s = strip_if_left(r"\s+\d{1,2}\s*(?:''|\"|”|″|-?inch|in)\s*$", s, re.I)
+        # Release type after a dash: "Arctic Moon - Album", "Walk Away - EP".
+        s = strip_if_left(r"\s+[-–—]\s*(?:album|ep|lp|single)\s*$", s, re.I)
 
     # Leading noise, repeated until nothing changes because it can nest
     # ("Melvins - Album - 2025 - Savage Imperial Death March").
     for _ in range(6):
         before = s
-        # Catalog or track number: "MH-8224 - ...", "01 - ...".
-        s = strip_if_left(r"^\s*(?:[A-Z]{2,}-?\d{2,}|\d{1,2})(?:\s+[-–—]|\.)\s+", s)
+        # Catalog, track or index number: "MH-8224 - ...", "01 - ...", "0629. ...".
+        s = strip_if_left(r"^\s*(?:[A-Z]{2,}-?\d{2,}|\d{1,2}|0\d{2,3})(?:\s+[-–—]|\.)\s+", s)
         # Release type: "Album - ...", "EP - ...".
         s = strip_if_left(r"^\s*(?:album|ep|lp|single|compilation|demo)\s*[-–—:]\s*", s, re.I)
-        m = re.match(rf"^\s*[\[\(]?({YEAR_RE})[\]\)]?\s*[-_.–—]?\s*", s)
+        # A year, a whole date ("2024-09-13", "2025.07.31", "[1988.05.XX]", "2000-04]"), the
+        # placeholder "0000", or a year with a sorting letter ("1990a - ..."); then any dashes.
+        m = re.match(rf"^\s*[\[\(]?({YEAR_RE}|0000)(?:(?:[-.](?:0\d|1[0-2]|xx)(?:[-.](?:[0-2]\d|3[01]|xx))?)"
+                     rf"(?![\dx])|[a-rt-z](?![a-z]))?(?![a-z\d])[\]\)]?\s*[-_.–—=]*\s*", s, re.I)  # not "1990s", "2000AD"
         if m and s[m.end():].strip(" -_."):
-            keep_year(m.group(1))
+            if m.group(1) != "0000":
+                keep_year(m.group(1))
             s = s[m.end():]
         for a in prefixes:
             # Separator: a dash, the gap a removed "[2021]" left, or a year, after a space or none
@@ -443,7 +487,7 @@ def clean_album(raw, artist_candidates):
             # survives (title_variants() tries the title without it too). Only strip if something
             # is left, so self-titled albums ("Sugar Wounds") survive.
             stripped = strip_if_left(
-                rf"^\s*{re.escape(a)}\.?(?:\s*[-–—:]\s*|\s{{2,}}|\s*(?={YEAR_RE}\b))", s, re.I)
+                rf"^\s*{re.escape(a)}\.?(?:\s*[-–—:]+\s*|\s{{2,}}|\s*(?={YEAR_RE}\b))", s, re.I)
             if stripped != s:
                 s = stripped
                 break
