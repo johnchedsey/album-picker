@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Callable
 from tkinter import filedialog, font, messagebox, ttk
 
-from album_info import describe as describe_album, with_comment
+from album_info import describe as describe_album, search_terms, with_comment
 from audiolength import AUDIO_EXTS, album_length, format_length
 from envfile import ANTHROPIC_KEY, WEBHOOK_KEY, get_env, set_env
 from version import __version__
@@ -68,6 +68,7 @@ DEFAULT_CONFIG = {
     "auto_post": False,  # post each pick to Discord as soon as it is made
     "anthropic_api_key": "",  # secret: lives in .env, never in the JSON config
     "album_info": False,  # add a MusicBrainz-based Claude comment under each Discord post
+    "confirm_lookup": True,  # show the MusicBrainz search terms (editable) before each lookup
     "replay_enabled": False,  # show the Replay button (a random album from played.csv)
     "recent_count": RECENT_COUNT,
     # Random Pick! mode: "album" (any queued album), "artist" (random artist, then their oldest album)
@@ -587,6 +588,7 @@ class SettingsDialog(tk.Toplevel):
         self.auto_post = tk.BooleanVar(value=config.get("auto_post", False))
         self.api_key = tk.StringVar(value=config.get("anthropic_api_key", ""))
         self.album_info = tk.BooleanVar(value=config.get("album_info", False))
+        self.confirm_lookup = tk.BooleanVar(value=config.get("confirm_lookup", True))
         self.recent_count = tk.StringVar(value=str(config.get("recent_count", RECENT_COUNT)))
         self.replay = tk.BooleanVar(value=config.get("replay_enabled", False))
         self.history = tk.StringVar()
@@ -633,12 +635,19 @@ class SettingsDialog(tk.Toplevel):
         # The album comment: facts from MusicBrainz, written up by Claude (album_info.py).
         ttk.Label(frm, text="Anthropic API key:").grid(row=7, column=0, sticky="w", pady=px(4))
         ttk.Entry(frm, textvariable=self.api_key, width=60, show="•").grid(row=7, column=1, sticky="ew", padx=px(6))
+        comment_box = ttk.Frame(frm)
+        comment_box.grid(row=8, column=1, sticky="w", pady=px(4), padx=px(6))
         self.album_info_check = ttk.Checkbutton(
-            frm, text="Add an AI comment about the album to Discord posts (facts from MusicBrainz, "
-                      "written up by Claude)", variable=self.album_info)
-        self.album_info_check.grid(row=8, column=1, sticky="w", pady=px(4), padx=px(6))
+            comment_box, text="Add an AI comment about the album to Discord posts (facts from MusicBrainz, "
+                              "written up by Claude)", variable=self.album_info)
+        self.album_info_check.pack(anchor="w")
+        self.confirm_lookup_check = ttk.Checkbutton(
+            comment_box, text="Confirm the MusicBrainz search (artist and album) before posting",
+            variable=self.confirm_lookup)
+        self.confirm_lookup_check.pack(anchor="w", padx=(px(22), 0), pady=(px(4), 0))
 
         self.webhook.trace_add("write", lambda *_: self.update_discord_options())
+        self.album_info.trace_add("write", lambda *_: self.update_discord_options())
         self.auto_post.trace_add("write", lambda *_: self.update_discord_options())
         self.api_key.trace_add("write", lambda *_: self.update_discord_options())
         self.update_discord_options()
@@ -711,9 +720,12 @@ class SettingsDialog(tk.Toplevel):
         The album comment needs both the webhook and an Anthropic API key."""
         if self.webhook.get().strip() and self.api_key.get().strip():
             self.album_info_check.state(["!disabled"])
+        elif self.album_info.get():
+            self.album_info.set(False)  # re-runs this method through the trace
+            return
         else:
-            self.album_info.set(False)
             self.album_info_check.state(["disabled"])
+        self.confirm_lookup_check.state(["!disabled"] if self.album_info.get() else ["disabled"])
         if not self.webhook.get().strip():
             self.post.set(False)
             self.auto_post.set(False)
@@ -794,6 +806,7 @@ class SettingsDialog(tk.Toplevel):
             "auto_post": self.auto_post.get(),
             "anthropic_api_key": self.api_key.get().strip(),
             "album_info": self.album_info.get(),
+            "confirm_lookup": self.confirm_lookup.get(),
             "replay_enabled": self.replay.get(),
             "recent_count": recent_count,
             "pick_mode": self.pick_mode.get(),
@@ -971,6 +984,63 @@ class SyncDialog(tk.Toplevel):
         to_add, to_skip = self._split(self.new_list, self.new)
         to_remove, _ = self._split(self.missing_list, self.missing)
         self.result = (to_add, to_skip, to_remove)
+        self.destroy()
+
+
+class LookupDialog(tk.Toplevel):
+    """Confirm (or edit) the artist and album about to be searched on MusicBrainz for the AI comment.
+
+    result: (artist, album) to search, "skip" to post without a comment, or None to cancel the post.
+    """
+
+    def __init__(self, parent: tk.Tk, artist_raw: str, album_raw: str, artist: str, album: str):
+        super().__init__(parent)
+        self.title("Look up on MusicBrainz")
+        self.transient(parent)
+        self.resizable(True, False)
+        self.result = None
+        self.artist = tk.StringVar(value=artist)
+        self.album = tk.StringVar(value=album)
+
+        frm = ttk.Frame(self, padding=px(12))
+        frm.pack(fill="both", expand=True)
+        frm.columnconfigure(1, weight=1)
+        ttk.Label(frm, text="Before posting, the album is looked up on MusicBrainz for the AI comment. "
+                            "Check the search terms, or fix them if the folder name fooled the cleanup.",
+                  wraplength=px(460), justify="left").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(frm, text="Folder:", foreground="gray").grid(row=1, column=0, sticky="nw", pady=(px(10), 0))
+        ttk.Label(frm, text=f"{artist_raw}\n{album_raw}", foreground="gray", wraplength=px(400),
+                  justify="left").grid(row=1, column=1, sticky="w", padx=px(6), pady=(px(10), 0))
+        ttk.Label(frm, text="Artist:").grid(row=2, column=0, sticky="w", pady=(px(10), px(4)))
+        artist_entry = ttk.Entry(frm, textvariable=self.artist, width=50)
+        artist_entry.grid(row=2, column=1, sticky="ew", padx=px(6), pady=(px(10), px(4)))
+        ttk.Label(frm, text="Album:").grid(row=3, column=0, sticky="w", pady=px(4))
+        ttk.Entry(frm, textvariable=self.album, width=50).grid(row=3, column=1, sticky="ew", padx=px(6))
+        ttk.Label(frm, text="Leave Album empty to look up the artist only.", foreground="gray").grid(
+            row=4, column=1, sticky="w", padx=px(6))
+
+        btns = ttk.Frame(frm)
+        btns.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(px(12), 0))
+        self.search_btn = ttk.Button(btns, text="Search", command=self.on_search, default="active")
+        self.search_btn.pack(side="right", padx=(px(4), 0))
+        ttk.Button(btns, text="Post without comment", command=self.on_skip).pack(side="right", padx=px(4))
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right")
+        self.artist.trace_add("write", lambda *_: self.search_btn.state(
+            ["!disabled"] if self.artist.get().strip() else ["disabled"]))
+
+        self.bind("<Return>", lambda e: self.on_search())
+        self.bind("<Escape>", lambda e: self.destroy())
+        artist_entry.focus_set()
+        artist_entry.select_range(0, "end")
+        self.grab_set()
+
+    def on_search(self):
+        if self.artist.get().strip():  # the artist is always needed
+            self.result = (self.artist.get().strip(), self.album.get().strip())
+            self.destroy()
+
+    def on_skip(self):
+        self.result = "skip"
         self.destroy()
 
 
@@ -1200,6 +1270,9 @@ class App:
         self.post_request = 0
         self.post_failed = False  # a post of the current pick has failed
         self.album_info_cache: dict[tuple[str, str], dict] = {}  # (artist, album) -> describe() result
+        # (artist, album) -> the MusicBrainz search terms the user typed in LookupDialog, so a
+        # Retry Post shows them again
+        self.lookup_terms: dict[tuple[str, str], tuple[str, str]] = {}
         self.posted = False  # the current pick has been posted
         self.shown = None  # (artist, album, created, replayed) on the Up next card; see show_pick()
 
@@ -1439,13 +1512,19 @@ class App:
         # str(): Tk hands back number-like values (e.g. an album called "1999") as ints
         _picked, artist, album = map(str, self.tree.item(selection[0], "values")[:3])
         name = f"{display_artist(artist)} — {album}"
-        if not messagebox.askyesno("Post to Discord", f"Post {name} to Discord?"):
+        # The lookup dialog has its own Cancel, so it stands in for the yes/no question.
+        if not self.lookup_needs_confirm(artist, album) and \
+                not messagebox.askyesno("Post to Discord", f"Post {name} to Discord?"):
             return
+        choice = self.confirm_album_info(artist, album)
+        if choice is None:
+            return
+        terms, skip = choice
         message = discord_message(artist, album)
         self.set_status("Posting to Discord...")
 
         def worker():
-            full, note = self.add_album_info(artist, album, message)
+            full, note = self.add_album_info(artist, album, message, terms, skip)
             ok, status = post_to_discord(url, full)
             self.root.after(0, self.set_status, status + note)
 
@@ -1738,15 +1817,23 @@ class App:
         if not url:
             messagebox.showerror("Post To Discord", "No Discord webhook URL is set. Add one in Settings.")
             return
-        message, request = self.post_message, self.post_request
         artist, album = self.shown[:2]
+        choice = self.confirm_album_info(artist, album)
+        if choice is None:
+            # Cancelled. With auto-post on the button is hidden, so show it to post later.
+            if self.config.get("auto_post") and not self.posted:
+                self.post_failed = True
+                self.update_post_button()
+            return
+        terms, skip = choice
+        message, request = self.post_message, self.post_request
         self.post_btn.configure(text="Posting to Discord")
         self.post_btn.state(["disabled"])
         self.set_posting(True)
         self.set_status("Posting to Discord...")
 
         def worker():
-            full, note = self.add_album_info(artist, album, message)
+            full, note = self.add_album_info(artist, album, message, terms, skip)
             ok, status = post_to_discord(url, full)
             self.root.after(0, done, ok, status + note)
 
@@ -1766,17 +1853,52 @@ class App:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def add_album_info(self, artist: str, album: str, message: str) -> tuple[str, str]:
+    def lookup_needs_confirm(self, artist: str, album: str) -> bool:
+        """Whether posting this album will show LookupDialog: the comment is on, the confirm
+        setting is on, and there's no saved comment (which would mean nothing is looked up)."""
+        return bool(self.config.get("album_info") and self.config.get("anthropic_api_key")
+                    and self.config.get("confirm_lookup", True)
+                    and (artist, album) not in self.album_info_cache)
+
+    def confirm_album_info(self, artist: str, album: str) -> tuple[tuple[str, str] | None, bool] | None:
+        """On the UI thread, before a post: let the user check (or edit) the MusicBrainz search terms.
+
+        Returns None to cancel the post, else (terms, skip) for add_album_info(): terms are the
+        user's edited (artist, album), or None to search the cleaned folder names as usual (with
+        their variants); skip posts without a comment.
+        """
+        if not self.lookup_needs_confirm(artist, album):
+            return None, False
+        default = search_terms(artist, album)
+        shown = self.lookup_terms.get((artist, album), default)
+        dlg = LookupDialog(self.root, artist, album, *shown)
+        self.root.wait_window(dlg)
+        if dlg.result is None:
+            self.set_status("Post cancelled.")
+            return None
+        if dlg.result == "skip":
+            return None, True
+        if dlg.result == default:  # unchanged: the usual search, alternative spellings included
+            self.lookup_terms.pop((artist, album), None)
+            return None, False
+        self.lookup_terms[(artist, album)] = dlg.result
+        return dlg.result, False
+
+    def add_album_info(self, artist: str, album: str, message: str,
+                       terms: tuple[str, str] | None = None, skip: bool = False) -> tuple[str, str]:
         """Off the UI thread: the Discord message with the album comment added, if that is on, and a
-        note for the status line when no comment could be added. Never stops the post itself."""
+        note for the status line when no comment could be added. Never stops the post itself.
+        terms and skip come from confirm_album_info()."""
         key = self.config.get("anthropic_api_key", "")
         if not (self.config.get("album_info") and key):
             return message, ""
+        if skip:
+            return message, " (posted without an album comment)"
         cached = self.album_info_cache.get((artist, album))
         if cached is None:
             self.root.after(0, self.set_status, "Looking up album info...")
             try:
-                result = describe_album(artist, album, api_key=key)
+                result = describe_album(artist, album, api_key=key, terms=terms)
             except Exception as e:  # a lookup bug must never cost the post
                 result = {"facts": None, "comment": None, "error": str(e)}
             self.root.after(0, self.set_status, "Posting to Discord...")

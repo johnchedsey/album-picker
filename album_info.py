@@ -438,20 +438,34 @@ def find_artist(artist_candidates):
     return None
 
 
-def lookup_facts(artist_raw, album_raw):
+def search_terms(artist_raw, album_raw):
+    """The (artist, album) the lookup searches for first, for showing the user before it runs;
+    album is "" when the folder name has no title left (an artist-only lookup)."""
+    candidates = clean_artist_candidates(artist_raw)
+    title, _ = clean_album(album_raw, candidates)
+    return candidates[0], (title_variants(title, candidates)[0] if title else "")
+
+
+def lookup_facts(artist_raw, album_raw, terms=None):
     """Return a dict of facts from MusicBrainz, or None if nothing matched.
 
+    terms: (artist, album) to search exactly as given, instead of the cleaned folder names and
+    their variants; an empty album looks up the artist only.
     Raises MusicBrainzError when a search can't be made, so an outage isn't mistaken for "no match".
     """
     candidates = clean_artist_candidates(artist_raw)
     title, year = clean_album(album_raw, candidates)
+    variants = title_variants(title, candidates) if title else []
+    if terms:
+        artist, title = (t.strip() for t in terms)
+        candidates, variants = [artist], ([title] if title else [])
 
     facts = {}
     artist_id = None
 
     # 1. Try the specific album.
     rg_hit = None
-    for i, variant in enumerate(title_variants(title, candidates) if title else []):
+    for i, variant in enumerate(variants):
         rg_hit = find_release_group(candidates, variant, exact=i > 0)
         if rg_hit:
             title = variant
@@ -517,12 +531,11 @@ def write_comment(facts, api_key=None):
         SYSTEM_PROMPT, "Facts:\n" + json.dumps(facts, indent=2, ensure_ascii=False), api_key)
 
 
-def write_obscure_comment(artist_raw, album_raw, api_key=None):
+def write_obscure_comment(artist_raw, album_raw, api_key=None, terms=None):
     """A cheeky one-liner about an album MusicBrainz doesn't know: from Claude if it can, else a
     canned line, so there's always a comment. Returns (comment, error from Claude or None)."""
-    candidates = clean_artist_candidates(artist_raw)
-    title, _ = clean_album(album_raw, candidates)
-    names = {"artist": candidates[0] if candidates else artist_raw, "album": title or album_raw}
+    artist, title = (t.strip() for t in terms) if terms else search_terms(artist_raw, album_raw)
+    names = {"artist": artist or artist_raw, "album": title or album_raw}
     comment, error = ask_claude(OBSCURE_PROMPT, json.dumps(names, ensure_ascii=False), api_key)
     if comment:
         return comment, None
@@ -582,8 +595,10 @@ def ask_claude(system, user, api_key=None):
 
 # --- Public entry points --------------------------------------------------
 
-def describe(artist_raw, album_raw, use_llm=True, api_key=None):
+def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None):
     """Look up facts and (optionally) generate a comment.
+
+    terms: (artist, album) to search exactly as given (the user edited them); see lookup_facts().
 
     Returns {"facts": dict | None, "comment": str | None, "error": str | None}.
     If MusicBrainz finds nothing, the comment is a cheeky line about the album's obscurity
@@ -591,13 +606,13 @@ def describe(artist_raw, album_raw, use_llm=True, api_key=None):
     there is no comment and error says why (it might be a well-known album).
     """
     try:
-        facts = lookup_facts(artist_raw, album_raw)
+        facts = lookup_facts(artist_raw, album_raw, terms)
     except MusicBrainzError as e:
         return {"facts": None, "comment": None, "error": str(e)}
     if facts is None:
         if not use_llm:
             return {"facts": None, "comment": None, "error": "no MusicBrainz match"}
-        comment, _ = write_obscure_comment(artist_raw, album_raw, api_key)
+        comment, _ = write_obscure_comment(artist_raw, album_raw, api_key, terms)
         return {"facts": None, "comment": comment, "error": None}
     if not use_llm:
         return {"facts": facts, "comment": None, "error": None}
