@@ -310,6 +310,23 @@ def _is_foreign_group(content, rest):
     return bool(_scripts(content) - {"LATIN"}) and _scripts(rest) == {"LATIN"}
 
 
+def _drop_unpaired_brackets(s):
+    """Replace brackets with no partner with a space (one can stand between words: "Agrio]The
+    Thin Man"), e.g. one left over from a mistyped folder name ("[CD-FLAC}]"). Any opener pairs
+    with any closer, as in clean_album()'s group matching."""
+    unpaired, openers = set(), []
+    for i, c in enumerate(s):
+        if c in "[({":
+            openers.append(i)
+        elif c in "])}":
+            if openers:
+                openers.pop()
+            else:
+                unpaired.add(i)
+    unpaired.update(openers)
+    return "".join(" " if i in unpaired else c for i, c in enumerate(s))
+
+
 def _unwrap(s):
     """A title that is all one bracketed group: "[Grand Design]" -> "Grand Design"."""
     m = re.fullmatch(r"\s*[\[\(\{]([^\[\]\(\)\{\}]+)[\]\)\}]\s*", s)
@@ -348,6 +365,7 @@ def clean_album(raw, artist_candidates):
     "De Venom Natura (2026) [FLAC] {SOM 876D}"          -> ("De Venom Natura", "2026")
     "1988 - Face The Aggression [1996 - GMM110] (FLAC)" -> ("Face The Aggression", "1988")
     "Neniam Konfidu Al La Ŝtato LP"                     -> ("Neniam Konfidu Al La Ŝtato", None)
+    "Aephanemer - 2025 - Utopie [CD-FLAC}] {NPR1355DP}" -> ("Utopie", "2025")
     """
     s = raw.replace("_", " ").strip()
     year = None
@@ -386,6 +404,7 @@ def clean_album(raw, artist_candidates):
         if s == before:
             break
 
+    s = _drop_unpaired_brackets(s)  # "Utopie [CD-FLAC}]" left "Utopie ]"
     s = re.sub(r"(?<=\S)-\s+-(?=\S)", "-", s)  # "Demolition-(COY284-23)-REMASTERED" left "- -"
     s, found = _strip_scene_tail(s.strip())
     if found:
