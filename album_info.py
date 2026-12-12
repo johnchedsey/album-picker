@@ -94,9 +94,14 @@ SYSTEM_PROMPT = (
     "channel of music-nerd friends. Sound like a friend who knows their records dropping a quick "
     "opinion in the chat: relaxed, conversational, a little wry is fine.\n\n"
     "Draw on what you know about this artist and album: what they sound like, where the record "
-    "sits in their catalog, what it's known for, why it's worth a spin or what to listen for. "
-    "Have an opinion. Don't recite release dates or years active unless that is genuinely the "
-    "point.\n\n"
+    "sits in their catalog, what it's known for. Have an opinion. Don't recite release dates or "
+    "years active unless that is genuinely the point.\n\n"
+    "Surprise the reader. The user message suggests an angle for this one: take it somewhere "
+    "unexpected (a pun, a sideways comparison, a strange association) rather than writing a "
+    "review blurb. If the angle doesn't fit this album, or would mean inventing facts, pick "
+    "your own. Never close with advice on how, when or where to listen (no \"put it on loud\", "
+    "\"lights off\", \"late at night\", \"front to back\", \"when you want...\"); end on the joke "
+    "or the opinion instead.\n\n"
     "The facts in the user message come from a music database (MusicBrainz or Discogs) and are "
     "your guardrail, not your material. Use them to make sure you're thinking of the right "
     "artist (many bands share a name: check the country, area, active years, label, and "
@@ -109,6 +114,19 @@ SYSTEM_PROMPT = (
     "or its limits (no \"I can't speak to\", \"I don't know this one\", \"from what I "
     "remember\"), and no remarks about the comment itself. No hype words (\"masterpiece\", \"must-listen\"), no "
     "emoji, no hashtags, and don't mention MusicBrainz, Discogs or \"tags\"."
+)
+
+# One is picked at random for each comment, so they don't all come out in the same shape.
+COMMENT_ANGLES = (
+    "Riff on the album title: take it literally, pun on it, or point out what it accidentally sounds like.",
+    "An unexpected comparison: what this record would be if it were a food, a weather, a vehicle or a piece of furniture.",
+    "A word association that starts from the artist's name or the album title and lands somewhere surprising.",
+    "The one thing about this record that people don't expect going in.",
+    "A tiny, clearly imagined scene this record would be the perfect soundtrack for.",
+    "A sly hot take, stated like settled fact.",
+    "Where it sits in the artist's catalog, told as a sharp one-liner.",
+    "Describe the sound with a single vivid, unusual image instead of genre words.",
+    "Mock-serious: treat the record like a weather warning, a product recall or a museum placard.",
 )
 
 # When no lookup service has heard of the artist or album: a cheeky line about how obscure it is.
@@ -934,7 +952,10 @@ def lookup_facts(artist_raw, album_raw, terms=None, order=None):
 def write_comment(facts, api_key=None):
     """Ask Claude for a short comment based only on `facts`. Returns (comment or None, error or None)."""
     return ask_claude(
-        SYSTEM_PROMPT, "Facts:\n" + json.dumps(facts, indent=2, ensure_ascii=False), api_key)
+        SYSTEM_PROMPT,
+        "Facts:\n" + json.dumps(facts, indent=2, ensure_ascii=False)
+        + "\n\nSuggested angle: " + random.choice(COMMENT_ANGLES),
+        api_key)
 
 
 def write_obscure_comment(artist_raw, album_raw, api_key=None, terms=None):
