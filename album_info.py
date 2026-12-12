@@ -50,7 +50,11 @@ from version import __version__
 MB_BASE = "https://musicbrainz.org/ws/2"
 MB_MIN_INTERVAL = 1.1   # MusicBrainz allows ~1 request/second
 MB_MIN_SCORE = 90       # search score (0-100) required to accept a match
-MB_RETRIES = 3          # extra tries when MusicBrainz answers 503 (rate limited)
+# Seconds to wait before each retry when MusicBrainz answers 503 (rate limiting or busy servers;
+# https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting gives no Retry-After): ~30 s in all.
+MB_RETRY_DELAYS = (2, 4, 8, 16)
+# Optional callback(seconds) called before each such retry, e.g. to show it on a status line.
+on_mb_retry = None
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
@@ -369,13 +373,16 @@ class MusicBrainzError(Exception):
 def mb_get(path, params):
     """GET a MusicBrainz endpoint, rate limited. Returns parsed JSON; raises MusicBrainzError.
 
-    MusicBrainz answers 503 when it is rate limiting; those are retried a few times with a growing pause.
+    MusicBrainz answers 503 when it is rate limiting; those are retried after MB_RETRY_DELAYS.
     """
     global _last_mb_call
     url = f"{MB_BASE}/{path}?{urllib.parse.urlencode({**params, 'fmt': 'json'})}"
     with _mb_lock:
-        for attempt in range(MB_RETRIES + 1):
-            wait = MB_MIN_INTERVAL * (attempt + 1) - (time.time() - _last_mb_call)
+        for attempt in range(len(MB_RETRY_DELAYS) + 1):
+            gap = MB_RETRY_DELAYS[attempt - 1] if attempt else MB_MIN_INTERVAL
+            if attempt and on_mb_retry:
+                on_mb_retry(gap)
+            wait = gap - (time.time() - _last_mb_call)
             if wait > 0:
                 time.sleep(wait)
             req = urllib.request.Request(
@@ -385,7 +392,7 @@ def mb_get(path, params):
                 with urllib.request.urlopen(req, timeout=15) as res:
                     return json.load(res)
             except urllib.error.HTTPError as e:
-                if e.code == 503 and attempt < MB_RETRIES:
+                if e.code == 503 and attempt < len(MB_RETRY_DELAYS):
                     continue
                 error = f"MusicBrainz HTTP {e.code}"
             except Exception as e:

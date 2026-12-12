@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Callable
 from tkinter import filedialog, font, messagebox, ttk
 
+import album_info
 from album_info import describe as describe_album, search_terms, with_comment
 from audiolength import AUDIO_EXTS, album_length, format_length
 from envfile import ANTHROPIC_KEY, WEBHOOK_KEY, get_env, set_env
@@ -1273,6 +1274,9 @@ class App:
         # (artist, album) -> the MusicBrainz search terms the user typed in LookupDialog, so a
         # Retry Post shows them again
         self.lookup_terms: dict[tuple[str, str], tuple[str, str]] = {}
+        # MusicBrainz can make a lookup wait ~30 s when it is busy; say so (called off the UI thread).
+        album_info.on_mb_retry = lambda seconds: self.root.after(
+            0, self.set_status, f"MusicBrainz is busy, retrying in {seconds} s...")
         self.posted = False  # the current pick has been posted
         self.shown = None  # (artist, album, created, replayed) on the Up next card; see show_pick()
 
