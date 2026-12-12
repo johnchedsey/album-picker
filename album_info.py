@@ -165,7 +165,7 @@ NOISE_TOKENS = {
     "remastered", "split", "deluxe", "bonus", "tracks", "digital", "wav",
     "aac", "alac", "ogg", "opus", "khz", "kbps", "bit", "bits", "rip", "rerip", "repack",
     "retail", "promo", "advance", "digipak", "edition", "expanded", "limited", "self", "released",
-    "album", "single",
+    "album", "single", "pbthal",  # PBTHAL: a vinyl-rip group's tag
 }
 # Words that only ever describe the files, so a bracketed group holding one is dropped even when
 # it has other words too: "[2020 Modern Harmonic WEB 24-48]", "(Web, Self Released)".
@@ -216,11 +216,24 @@ def _is_noise_token(t):
     return t in NOISE_TOKENS or t.isdigit() or _is_format_token(t)
 
 
+def _is_catalog_number(s, min_digits=2):
+    """A label's catalog number: "BLACKEST034", "COY284-23", "OLE 1067-2", "SOM 876D", "IPC248CD";
+    not a word and a year ("Demo 2021", "Kunstwaffe 2014"), which can be a real note."""
+    s = s.strip()
+    return (re.fullmatch(rf"[A-Za-z]{{2,}}[-\s.]?\d{{{min_digits},}}[A-Za-z]{{0,2}}(?:-\d+)*", s) is not None
+            and not re.fullmatch(rf"[A-Za-z]+\s+{YEAR_RE}", s))
+
+
 def _is_noise_group(content):
     """A bracketed group that isn't part of the title: only noise words and numbers ("[flac, cd]",
-    "(2016)"), any file-format word ("[44100 khz 16 bits]"), or a barcode ("{Label, 4251804198011}")."""
-    if re.fullmatch(r"[A-Za-z]{2,}-?\d{2,}[A-Za-z]?(?:-\d+)?", content.strip()):
-        return True  # a catalog number: "[BLACKEST034]", "(COY284-23)"
+    "(2016)"), any file-format word ("[44100 khz 16 bits]"), a barcode ("{Label, 4251804198011}"),
+    or a catalog number, also after a year and format ("[1997 CD - AMREP 065]")."""
+    if _is_catalog_number(content):
+        return True  # "[BLACKEST034]", "(COY284-23)", "{SOM 876D}"
+    head, sep, tail = content.rpartition(" - ")
+    if sep and _is_catalog_number(tail, 1) and _tokens(head) and all(
+            _is_noise_token(t) or t == "inch" for t in _tokens(head)):
+        return True  # a reissue's details: "[1985 LP - ASS 20]", "[1983 12-inch - ENIGMA 7]"
     if re.fullmatch(rf"[^,]+,\s*{YEAR_RE}", content.strip()):
         return True  # label and year: "(flying nun, 1987)", "[Matador, 1998]"
     tokens = _tokens(content)
@@ -332,6 +345,9 @@ def clean_album(raw, artist_candidates):
     "Stormwitch2002 - Dance With Witches"               -> ("Dance With Witches", "2002")
     "sudden, nikki.  [2012] playing with fire"          -> ("playing with fire", "2012")  (Nikki Sudden)
     "Spider Sex and Car Wrecks [кое-где норм и ок]"     -> ("Spider Sex and Car Wrecks", None)
+    "De Venom Natura (2026) [FLAC] {SOM 876D}"          -> ("De Venom Natura", "2026")
+    "1988 - Face The Aggression [1996 - GMM110] (FLAC)" -> ("Face The Aggression", "1988")
+    "Neniam Konfidu Al La Ŝtato LP"                     -> ("Neniam Konfidu Al La Ŝtato", None)
     """
     s = raw.replace("_", " ").strip()
     year = None
@@ -343,19 +359,27 @@ def clean_album(raw, artist_candidates):
         nonlocal year
         year = year or found
 
+    # A year inside a dropped group is only a fallback: it's often a reissue's or remaster's
+    # ("1988 - Face The Aggression [1996 - GMM110]", "1989 - Brasil (Remastered 2007)").
+    group_year = None
+
     # Drop bracketed/parenthesised noise, the artist's own name ("... (Number Girl)") and a group in
     # another script on a Latin title; remember any year found inside.
     def group_repl(m):
+        nonlocal group_year
         content = m.group(1)
         rest = m.string[:m.start()] + m.string[m.end():]
         if (_is_noise_group(content) or content.strip().lower() in artist_names
                 or _is_foreign_group(content, rest)):
             found = re.search(YEAR_RE, content)
             if found:
-                keep_year(found.group(0))
+                group_year = group_year or found.group(0)
             return " "
         return m.group(0)
 
+    # A label with its catalog number, as a whole: "[Kunsthall Produktionen (Kunsthall 025)]".
+    s = re.sub(r"[\[\{]([^\[\]\(\)\{\}]*)\(([^\(\)]*)\)\s*[\]\}]",
+               lambda m: " " if m.group(1).strip() and _is_catalog_number(m.group(2)) else m.group(0), s)
     for _ in range(3):  # innermost groups first: "[BEC Recordings (BED 7408 G 2637761740823)]"
         before = s
         s = re.sub(r"[\[\(\{]([^\[\]\(\)\{\}]*)[\]\)\}]", group_repl, s)
@@ -372,14 +396,14 @@ def clean_album(raw, artist_candidates):
         stripped = re.sub(pattern, "", text, count=1, flags=flags)
         return stripped if _has_real_text(stripped) else text
 
-    # Trailing tags: " - 2020", " - FLAC", a 7"/10"/12" size.
+    # Trailing tags: " - 2020", " - FLAC", " LP" (also "mini LP", "split LP"), a 7"/10"/12" size.
     for _ in range(3):
         m = re.search(rf"\s+[-–—]\s*({YEAR_RE})\s*$", s)
         if m and s[:m.start()].strip(" -_."):
             keep_year(m.group(1))
             s = s[:m.start()]
         s = _strip_trailing_format(s)
-        s = strip_if_left(r"[\s\-]+(flac|mp3|web|cd)\s*$", s, re.I)
+        s = strip_if_left(r"[\s\-]+(flac|mp3|web|cd|(?:(?:mini|split)[\s-]*)?lp)\s*$", s, re.I)
         s = strip_if_left(r"\s+\d{1,2}\s*(?:''|\"|”|″|-?inch|in)\s*$", s, re.I)
 
     # Leading noise, repeated until nothing changes because it can nest
@@ -408,7 +432,7 @@ def clean_album(raw, artist_candidates):
             break
 
     s = _unwrap(re.sub(r"\s+", " ", s).strip(" -_.,;"))
-    return s, year
+    return s, year or group_year
 
 
 # --- MusicBrainz ----------------------------------------------------------
@@ -644,10 +668,13 @@ def _dg_artist_ok(credit, candidates):
 
 
 def _dg_title_ok(found, title):
-    """Same title words, also with a trailing bracketed note on Discogs' side dropped."""
-    want = _tokens(title)
-    return bool(want) and (_tokens(found) == want
-                           or _tokens(re.sub(r"\s*[\(\[][^\)\]]*[\)\]]\s*$", "", found)) == want)
+    """Same title words, also with a trailing bracketed note on Discogs' side dropped, and
+    ignoring a trailing "LP"/"EP" on either side ("1st LP" is "1st" once the cleanup is done)."""
+    def words(s):
+        toks = _tokens(s)
+        return toks[:-1] if len(toks) > 1 and toks[-1] in ("lp", "ep") else toks
+    want = words(title)
+    return bool(want) and want in (words(found), words(re.sub(r"\s*[\(\[][^\)\]]*[\)\]]\s*$", "", found)))
 
 
 def _dg_matches(results, candidates, title):
