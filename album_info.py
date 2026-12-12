@@ -129,6 +129,30 @@ COMMENT_ANGLES = (
     "Mock-serious: treat the record like a weather warning, a product recall or a museum placard.",
 )
 
+# Regulars in the Discord channel. Now and then a comment name-drops one of them at random (no real
+# connection to the album implied), or asks Alec how he knows someone in the band. One roll per
+# comment: ALEC_QUESTION_CHANCE for the question, else NAME_DROP_CHANCE for a name-drop.
+FRIENDS = ("Roger", "Alec", "Rob", "Steev", "Stretch", "Mark", "Thomas")
+NAME_DROP_CHANCE = 0.25
+ALEC_QUESTION_CHANCE = 0.1
+
+
+def friend_nudge():
+    """Extra instruction for the user message: usually "", sometimes a name-drop or the Alec question."""
+    roll = random.random()
+    if roll < ALEC_QUESTION_CHANCE:
+        return ("\n\nAlso, end by asking Alec (a friend in the channel) how he knows someone in the "
+                "band, as if he obviously does. Name a specific member when you're sure of one (from "
+                "the facts or what you know); only if you aren't, say \"the drummer\", \"the bassist\" "
+                "or similar. This "
+                "question may be an extra short sentence.")
+    if roll < ALEC_QUESTION_CHANCE + NAME_DROP_CHANCE:
+        name = random.choice(FRIENDS)
+        return (f"\n\nAlso, work in a casual mention of {name}, a friend in the channel (a jab, "
+                f"a dedication, a guess at how {name} will take it). It's a running bit: {name} has "
+                "no real connection to this record, so don't invent one beyond the joke.")
+    return ""
+
 # When no lookup service has heard of the artist or album: a cheeky line about how obscure it is.
 OBSCURE_PROMPT = (
     "Today's album pick, named in the user message, is so obscure that no music database has a "
@@ -954,7 +978,7 @@ def write_comment(facts, api_key=None):
     return ask_claude(
         SYSTEM_PROMPT,
         "Facts:\n" + json.dumps(facts, indent=2, ensure_ascii=False)
-        + "\n\nSuggested angle: " + random.choice(COMMENT_ANGLES),
+        + "\n\nSuggested angle: " + random.choice(COMMENT_ANGLES) + friend_nudge(),
         api_key)
 
 
@@ -963,7 +987,8 @@ def write_obscure_comment(artist_raw, album_raw, api_key=None, terms=None):
     canned line, so there's always a comment. Returns (comment, error from Claude or None)."""
     artist, title = (t.strip() for t in terms) if terms else search_terms(artist_raw, album_raw)
     names = {"artist": artist or artist_raw, "album": title or album_raw}
-    comment, error = ask_claude(OBSCURE_PROMPT, json.dumps(names, ensure_ascii=False), api_key)
+    comment, error = ask_claude(
+        OBSCURE_PROMPT, json.dumps(names, ensure_ascii=False) + friend_nudge(), api_key)
     if comment:
         return comment, None
     _log(f"Obscurity comment failed ({error}); using a canned one")
