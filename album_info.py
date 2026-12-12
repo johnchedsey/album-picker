@@ -38,6 +38,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -256,6 +257,17 @@ def _has_real_text(s):
                for t in _tokens(s))
 
 
+def _scripts(s):
+    """The writing systems of the letters in s: {"LATIN"}, {"CYRILLIC", "LATIN"}, ..."""
+    return {unicodedata.name(c, "?").split()[0] for c in s if c.isalpha()}
+
+
+def _is_foreign_group(content, rest):
+    """A bracketed group in another script on an all-Latin title: a comment ("[кое-где норм и ок]")
+    or a look-alike letter ("(СD)" with a Cyrillic С). Titles in other scripts keep theirs."""
+    return bool(_scripts(content) - {"LATIN"}) and _scripts(rest) == {"LATIN"}
+
+
 def _unwrap(s):
     """A title that is all one bracketed group: "[Grand Design]" -> "Grand Design"."""
     m = re.fullmatch(r"\s*[\[\(\{]([^\[\]\(\)\{\}]+)[\]\)\}]\s*", s)
@@ -290,6 +302,7 @@ def clean_album(raw, artist_candidates):
     "Okkultokrati - La Ilden Lyse - 2020"               -> ("La Ilden Lyse", "2020")
     "Stormwitch2002 - Dance With Witches"               -> ("Dance With Witches", "2002")
     "sudden, nikki.  [2012] playing with fire"          -> ("playing with fire", "2012")  (Nikki Sudden)
+    "Spider Sex and Car Wrecks [кое-где норм и ок]"     -> ("Spider Sex and Car Wrecks", None)
     """
     s = raw.replace("_", " ").strip()
     year = None
@@ -301,11 +314,13 @@ def clean_album(raw, artist_candidates):
         nonlocal year
         year = year or found
 
-    # Drop bracketed/parenthesised noise, and the artist's own name ("... (Number Girl)");
-    # remember any year found inside.
+    # Drop bracketed/parenthesised noise, the artist's own name ("... (Number Girl)") and a group in
+    # another script on a Latin title; remember any year found inside.
     def group_repl(m):
         content = m.group(1)
-        if _is_noise_group(content) or content.strip().lower() in artist_names:
+        rest = m.string[:m.start()] + m.string[m.end():]
+        if (_is_noise_group(content) or content.strip().lower() in artist_names
+                or _is_foreign_group(content, rest)):
             found = re.search(YEAR_RE, content)
             if found:
                 keep_year(found.group(0))
