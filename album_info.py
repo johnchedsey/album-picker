@@ -133,7 +133,7 @@ COMMENT_ANGLES = (
 # connection to the album implied), or asks Alec how he knows someone in the band. One roll per
 # comment: ALEC_QUESTION_CHANCE for the question, else NAME_DROP_CHANCE for a name-drop.
 FRIENDS = ("Roger", "Alec", "Rob", "Steev", "Stretch", "Mark", "Thomas")
-NAME_DROP_CHANCE = 0.25
+NAME_DROP_CHANCE = 0.35
 ALEC_QUESTION_CHANCE = 0.1
 
 
