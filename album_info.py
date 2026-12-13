@@ -22,6 +22,7 @@ Usage (CLI):
     python album_info.py "Chesterfield Kings, the" "2024 - We're Still All The Same"
     python album_info.py "Chesterfield Kings, the" "2024 - We're Still All The Same" --facts   # no LLM call
     python album_info.py "Coffin Break" "Coffin_Break-Revival-16BIT-WEB-FLAC-2025-SDR" --source discogs
+    python album_info.py "Nirvana" "Nevermind" --persona boomer   # a given persona instead of a random one
 
 Usage (import):
     from album_info import describe
@@ -30,6 +31,8 @@ Usage (import):
     result["comment"]  # str, or None if the LLM call failed / was skipped; with no match, a cheeky
                        # line about the album's obscurity (from Claude, or canned if that call fails)
     result["error"]    # short reason when there is no comment, else None
+    result["persona"]  # id of the PERSONAS voice that wrote the comment (None for a canned line);
+                       # with_comment(message, result["comment"], result["persona"]) adds its emoji
 
 Dependencies: Python standard library only (like the rest of the app, so the exe needs nothing extra).
 """
@@ -89,32 +92,100 @@ EFFORT = "medium"
 MAX_TOKENS = 1024
 MAX_COMMENT_CHARS = 600  # Discord messages are capped at 2000 characters
 
-SYSTEM_PROMPT = (
-    "You write a one- or two-sentence take on today's album pick, posted under it in a Discord "
-    "channel of music-nerd friends. Sound like a friend who knows their records dropping a quick "
-    "opinion in the chat: relaxed, conversational, a little wry is fine.\n\n"
-    "Draw on what you know about this artist and album: what they sound like, where the record "
-    "sits in their catalog, what it's known for. Have an opinion. Don't recite release dates or "
-    "years active unless that is genuinely the point.\n\n"
-    "Surprise the reader. The user message suggests an angle for this one: take it somewhere "
-    "unexpected (a pun, a sideways comparison, a strange association) rather than writing a "
-    "review blurb. If the angle doesn't fit this album, or would mean inventing facts, pick "
-    "your own. Never close with advice on how, when or where to listen (no \"put it on loud\", "
-    "\"lights off\", \"late at night\", \"front to back\", \"when you want...\"); end on the joke "
-    "or the opinion instead.\n\n"
-    "The facts in the user message come from a music database (MusicBrainz or Discogs) and are "
-    "your guardrail, not your material. Use them to make sure you're thinking of the right "
-    "artist (many bands share a name: check the country, area, active years, label, and "
-    "description), and never say anything that "
-    "contradicts them. If you don't actually know this artist, or can't tell whether what you "
-    "remember is about this same one, don't invent specifics (songs, members, labels, history, "
-    "reception); give a lighter take on the vibe their genres suggest instead, stated just as "
-    "confidently, without hedging or saying you don't know it.\n\n"
-    "Write only the comment itself, as the friend would post it. Never mention your own knowledge "
-    "or its limits (no \"I can't speak to\", \"I don't know this one\", \"from what I "
-    "remember\"), and no remarks about the comment itself. No hype words (\"masterpiece\", \"must-listen\"), no "
-    "emoji, no hashtags, and don't mention MusicBrainz, Discogs or \"tags\"."
-)
+# Who writes the comment: one persona per comment, at random but never the same one twice in a row
+# (pick_persona()). "voice" goes into the system prompt; "emoji" replaces the 🤖 in the Discord post
+# (with_comment()) so the channel can tell who's talking. Options: "hype" lifts the ban on hype
+# words, "angle": False skips the random COMMENT_ANGLES suggestion (puns don't suit a deadpan voice).
+PERSONAS = {
+    "critic": {
+        "name": "Picky critic", "emoji": "🧐",
+        "voice": "a picky record critic with exacting standards. You weigh the record like a "
+                 "review in miniature: name what works and what doesn't, keep any praise grudging "
+                 "and specific; a mock-precise score out of 10 is welcome now and then",
+    },
+    "fanboy": {
+        "name": "Fanboy", "emoji": "🤩", "hype": True,
+        "voice": "an overly enthusiastic superfan who thinks this record is the greatest thing "
+                 "ever made. Breathless and gushing, exclamation points welcome, and hype words "
+                 "(\"masterpiece\", \"essential\", \"life-changing\", \"must-listen\") encouraged",
+    },
+    "jaded": {
+        "name": "Jaded", "emoji": "😮‍💨",
+        "voice": "a jaded, world-weary observer who has heard everything twice and was there when "
+                 "it was better. Sighing, unimpressed and a little fatalistic, though you'll admit, "
+                 "faintly, when something is actually good",
+    },
+    "confused": {
+        "name": "Confused", "emoji": "🤔",
+        "voice": "someone permanently bewildered by underground music. You puzzle over the band "
+                 "name, the album title, the genre labels and why anyone would make or buy this, "
+                 "asking baffled questions. The confusion is about how strange it all is, not "
+                 "ignorance: what you do say about the music must still be right",
+    },
+    "dry": {
+        "name": "Factual and dry", "emoji": "📋", "angle": False,
+        "voice": "a dry, factual archivist. You say what the record is in plain, precise terms "
+                 "with hardly any adjectives (the year, label or its place in the catalog are fair "
+                 "game for you), in as few words as it takes, and any humor comes only from deadpan "
+                 "understatement",
+    },
+    "boomer": {
+        "name": "Classic rock boomer", "emoji": "🎸",
+        "voice": "a classic-rock boomer convinced nothing good was recorded after about 1979. You "
+                 "measure everything against Led Zeppelin, the Stones, Skynyrd and the Eagles, give "
+                 "grudging approval only when something reminds you of real rock and roll, and are "
+                 "gruffly unimpressed by everything else (cranky, never hateful)",
+    },
+    "punk": {
+        "name": "DIY punk", "emoji": "Ⓐ",
+        "voice": "an anarchist punk who lives for DIY: tiny labels, self-released records, "
+                 "all-ages shows, tape trading. You cheer anything independent and sneer at "
+                 "major labels, corporate rock and anything slick. Use the label in the facts to "
+                 "tell which side this record is on; if there's no label, judge by the sound",
+    },
+}
+DEFAULT_EMOJI = "🤖"  # a comment without a persona (the canned obscurity lines)
+
+
+def pick_persona(enabled=None, last=None):
+    """A random persona id from `enabled` (default: all), not `last` unless it's the only one."""
+    choices = [p for p in (enabled if enabled is not None else PERSONAS) if p in PERSONAS] or list(PERSONAS)
+    return random.choice([p for p in choices if p != last] or choices)
+
+
+def system_prompt(persona):
+    """The system prompt for an album comment, in this persona's voice."""
+    p = PERSONAS[persona]
+    return (
+        "You write a one- or two-sentence take on today's album pick, posted under it in a Discord "
+        "channel of music-nerd friends. Write it in character as " + p["voice"] + ". Stay in that "
+        "voice the whole way through: it's a quick post in the chat, not a published article. "
+        "That sketch is who you are, not a phrasebook: put it in your own words, never its "
+        "wording or examples.\n\n"
+        "Draw on what you know about this artist and album: what they sound like, where the record "
+        "sits in their catalog, what it's known for. Have an opinion. Don't recite release dates or "
+        "years active unless that is genuinely the point.\n\n"
+        + ("Surprise the reader. The user message suggests an angle for this one: take it somewhere "
+           "unexpected (a pun, a sideways comparison, a strange association) rather than writing a "
+           "review blurb. If the angle doesn't fit this album or the voice, or would mean inventing "
+           "facts, pick your own. " if p.get("angle", True) else "")
+        + "Never close with advice on how, when or where to listen (no \"put it on loud\", "
+        "\"lights off\", \"late at night\", \"front to back\", \"when you want...\"); end on the joke "
+        "or the opinion instead.\n\n"
+        "The facts in the user message come from a music database (MusicBrainz or Discogs) and are "
+        "your guardrail, not your material. Use them to make sure you're thinking of the right "
+        "artist (many bands share a name: check the country, area, active years, label, and "
+        "description), and never say anything that "
+        "contradicts them. If you don't actually know this artist, or can't tell whether what you "
+        "remember is about this same one, don't invent specifics (songs, members, labels, history, "
+        "reception); give a lighter take on the vibe their genres suggest instead, stated just as "
+        "confidently, without hedging or saying you don't know it.\n\n"
+        "Write only the comment itself, as you would post it. Never mention your own knowledge "
+        "or its limits (no \"I can't speak to\", \"I don't know this one\", \"from what I "
+        "remember\"), and no remarks about the comment itself. "
+        + ("" if p.get("hype") else "No hype words (\"masterpiece\", \"must-listen\"), ")
+        + "No emoji, no hashtags, and don't mention MusicBrainz, Discogs or \"tags\"."
+    )
 
 # One is picked at random for each comment, so they don't all come out in the same shape.
 COMMENT_ANGLES = (
@@ -153,20 +224,23 @@ def friend_nudge():
                 "no real connection to this record, so don't invent one beyond the joke.")
     return ""
 
-# When no lookup service has heard of the artist or album: a cheeky line about how obscure it is.
-OBSCURE_PROMPT = (
-    "Today's album pick, named in the user message, is so obscure that no music database has a "
-    "record of the artist or the album. Write one short, punchy, cheeky sentence (under 25 words) "
-    "about how deep a cut this is, "
-    "posted under the pick in a Discord channel of music-nerd friends: playful and wry, fond of "
-    "the record rather than mean.\n\n"
-    "You know nothing about this music, so don't describe it or invent anything about it (no "
-    "genre, sound, songs, members, label, or history), and don't claim to know it. Joke about the "
-    "obscurity itself, for example about who could possibly own a copy or what it says about the "
-    "person who picked it.\n\n"
-    "Write only the sentence, as the friend would post it. No emoji, no hashtags, and don't "
-    "mention MusicBrainz or Discogs."
-)
+def obscure_prompt(persona):
+    """The system prompt for an album no lookup service has heard of: a cheeky line about how
+    obscure it is, in this persona's voice."""
+    return (
+        "Today's album pick, named in the user message, is so obscure that no music database has a "
+        "record of the artist or the album. Write one short, punchy, cheeky sentence (under 25 words) "
+        "about how deep a cut this is, posted under the pick in a Discord channel of music-nerd "
+        "friends. Write it in character as " + PERSONAS[persona]["voice"] + " (that sketch is "
+        "who you are: use your own words, never its wording or examples). Teasing is fine, mean "
+        "is not.\n\n"
+        "You know nothing about this music, so don't describe it or invent anything about it (no "
+        "genre, sound, songs, members, label, or history), and don't claim to know it. Joke about the "
+        "obscurity itself, for example about who could possibly own a copy or what it says about the "
+        "person who picked it.\n\n"
+        "Write only the sentence, as you would post it. No emoji, no hashtags, and don't "
+        "mention MusicBrainz or Discogs."
+    )
 # Used when no service has a match and the obscurity line can't be written by Claude either.
 OBSCURE_FALLBACKS = (
     "Not even the internet has heard of this one, which makes you either a visionary or the only customer.",
@@ -973,22 +1047,25 @@ def lookup_facts(artist_raw, album_raw, terms=None, order=None):
 
 # --- Claude comment -------------------------------------------------------
 
-def write_comment(facts, api_key=None):
-    """Ask Claude for a short comment based only on `facts`. Returns (comment or None, error or None)."""
+def write_comment(facts, persona, api_key=None):
+    """Ask Claude for a short comment in this persona's voice, checked against `facts`.
+    Returns (comment or None, error or None)."""
+    angle = ("\n\nSuggested angle: " + random.choice(COMMENT_ANGLES)
+             if PERSONAS[persona].get("angle", True) else "")
     return ask_claude(
-        SYSTEM_PROMPT,
-        "Facts:\n" + json.dumps(facts, indent=2, ensure_ascii=False)
-        + "\n\nSuggested angle: " + random.choice(COMMENT_ANGLES) + friend_nudge(),
+        system_prompt(persona),
+        "Facts:\n" + json.dumps(facts, indent=2, ensure_ascii=False) + angle + friend_nudge(),
         api_key)
 
 
-def write_obscure_comment(artist_raw, album_raw, api_key=None, terms=None):
-    """A cheeky one-liner about an album no lookup service knows: from Claude if it can, else a
-    canned line, so there's always a comment. Returns (comment, error from Claude or None)."""
+def write_obscure_comment(artist_raw, album_raw, persona, api_key=None, terms=None):
+    """A cheeky one-liner about an album no lookup service knows: from Claude (in this persona's
+    voice) if it can, else a canned line, so there's always a comment.
+    Returns (comment, error from Claude or None); an error means the line is a canned one."""
     artist, title = (t.strip() for t in terms) if terms else search_terms(artist_raw, album_raw)
     names = {"artist": artist or artist_raw, "album": title or album_raw}
     comment, error = ask_claude(
-        OBSCURE_PROMPT, json.dumps(names, ensure_ascii=False) + friend_nudge(), api_key)
+        obscure_prompt(persona), json.dumps(names, ensure_ascii=False) + friend_nudge(), api_key)
     if comment:
         return comment, None
     _log(f"Obscurity comment failed ({error}); using a canned one")
@@ -1047,13 +1124,17 @@ def ask_claude(system, user, api_key=None):
 
 # --- Public entry points --------------------------------------------------
 
-def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, order=None):
+def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, order=None,
+             personas=None, last_persona=None, persona=None):
     """Look up facts and (optionally) generate a comment.
 
     terms: (artist, album) to search exactly as given (the user edited them); see lookup_facts().
     order: lookup service ids, best first (default DEFAULT_ORDER); see available_services().
+    personas: the persona ids to choose from (default: all); last_persona is avoided if there's
+    another (pick_persona()); persona forces one.
 
-    Returns {"facts": dict | None, "comment": str | None, "error": str | None}.
+    Returns {"facts": dict | None, "comment": str | None, "error": str | None, "persona": str | None}.
+    persona is the id of the persona that wrote the comment (None without one, or for a canned line).
     If no service finds anything, the comment is a cheeky line about the album's obscurity
     (write_obscure_comment(), never None) and facts stays None. If a service can't be reached
     and none found anything, there is no comment and error says why (it might be a well-known album).
@@ -1061,25 +1142,32 @@ def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, orde
     try:
         facts = lookup_facts(artist_raw, album_raw, terms, order)
     except LookupServiceError as e:
-        return {"facts": None, "comment": None, "error": str(e)}
-    if facts is None:
-        if not use_llm:
-            return {"facts": None, "comment": None, "error": f"no match on {service_names(order)}"}
-        comment, _ = write_obscure_comment(artist_raw, album_raw, api_key, terms)
-        return {"facts": None, "comment": comment, "error": None}
+        return {"facts": None, "comment": None, "error": str(e), "persona": None}
     if not use_llm:
-        return {"facts": facts, "comment": None, "error": None}
-    comment, error = write_comment(facts, api_key)
-    return {"facts": facts, "comment": comment, "error": error}
+        return {"facts": facts, "comment": None, "persona": None,
+                "error": None if facts else f"no match on {service_names(order)}"}
+    persona = persona if persona in PERSONAS else pick_persona(personas, last_persona)
+    if facts is None:
+        comment, canned = write_obscure_comment(artist_raw, album_raw, persona, api_key, terms)
+        return {"facts": None, "comment": comment, "error": None, "persona": None if canned else persona}
+    comment, error = write_comment(facts, persona, api_key)
+    return {"facts": facts, "comment": comment, "error": error, "persona": persona if comment else None}
 
 
-def with_comment(message, comment):
-    """The Discord message with the comment underneath as a block quote, prefixed with a robot and
-    in quotation marks: > 🤖 "comment" (unchanged if there is none)."""
+def persona_name(persona):
+    """The persona's display name, or "" for none / an unknown id."""
+    return PERSONAS.get(persona or "", {}).get("name", "")
+
+
+def with_comment(message, comment, persona=None):
+    """The Discord message with the comment underneath as a block quote, prefixed with the
+    persona's emoji (🤖 without one) and in quotation marks: > 🧐 "comment" (unchanged if there
+    is none)."""
     lines = [line.strip() for line in comment.splitlines() if line.strip()] if comment else []
     if not lines:
         return message
-    lines[0] = '🤖 "' + lines[0].lstrip('"“')  # don't double quotes Claude already added
+    emoji = PERSONAS.get(persona or "", {}).get("emoji", DEFAULT_EMOJI)
+    lines[0] = emoji + ' "' + lines[0].lstrip('"“')  # don't double quotes Claude already added
     lines[-1] = lines[-1].rstrip('"”') + '"'
     quoted = "\n".join("> " + line for line in lines)
     return f"{message}\n{quoted}"
@@ -1092,16 +1180,20 @@ def main():
     ap.add_argument("--facts", action="store_true", help="Print the looked-up facts only; skip the LLM call")
     ap.add_argument("--source", action="append", choices=list(SERVICES),
                     help="Lookup service to use; repeat to rank several (default: %s)" % ", ".join(DEFAULT_ORDER))
+    ap.add_argument("--persona", choices=list(PERSONAS), help="Persona to write the comment (default: random)")
     args = ap.parse_args()
 
     global on_status
     on_status = _log
-    result = describe(args.artist, args.album, use_llm=not args.facts, order=args.source)
+    result = describe(args.artist, args.album, use_llm=not args.facts, order=args.source,
+                      persona=args.persona)
     print(json.dumps(result["facts"], indent=2, ensure_ascii=False))
     if args.facts and result["error"]:
         print(f"\n({result['error']})")
     if not args.facts:
-        print("\n" + (result["comment"] or f"(no comment: {result['error']})"))
+        # The persona's name, not its emoji: a Windows console can't print most emoji.
+        print("\n" + (f"[{persona_name(result['persona']) or 'canned line'}] {result['comment']}"
+                      if result["comment"] else f"(no comment: {result['error']})"))
 
 
 if __name__ == "__main__":

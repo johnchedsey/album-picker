@@ -74,6 +74,10 @@ DEFAULT_CONFIG = {
     # Lookup services for the comment, best first (the rest are fallbacks), and those turned off.
     "lookup_order": list(album_info.DEFAULT_ORDER),
     "lookup_off": [],
+    # Comment personas turned off (album_info.PERSONAS), and the last one used, so it isn't
+    # picked twice in a row.
+    "personas_off": [],
+    "last_persona": "",
     "replay_enabled": False,  # show the Replay button (a random album from played.csv)
     "recent_count": RECENT_COUNT,
     # Random Pick! mode: "album" (any queued album), "artist" (random artist, then their oldest album)
@@ -119,12 +123,18 @@ def load_config() -> dict:
     order = [s for s in config.get("lookup_order") or [] if s in album_info.SERVICES]
     config["lookup_order"] = list(dict.fromkeys(order + list(album_info.DEFAULT_ORDER)))
     config["lookup_off"] = [s for s in config.get("lookup_off") or [] if s in album_info.SERVICES]
+    config["personas_off"] = [p for p in config.get("personas_off") or [] if p in album_info.PERSONAS]
     return config
 
 
 def lookup_order(config: dict) -> list[str]:
     """The lookup services turned on, best first (album_info skips any without their key)."""
     return [s for s in config["lookup_order"] if s not in config["lookup_off"]]
+
+
+def personas_on(config: dict) -> list[str]:
+    """The comment personas turned on (Settings refuses to save with none)."""
+    return [p for p in album_info.PERSONAS if p not in config["personas_off"]]
 
 
 # config key -> .env key
@@ -608,6 +618,7 @@ class SettingsDialog(tk.Toplevel):
         self.discogs_token = tk.StringVar(value=config.get("discogs_token", ""))
         self.lookup_order = list(config["lookup_order"])
         self.lookup_on = {s: tk.BooleanVar(value=s not in config["lookup_off"]) for s in self.lookup_order}
+        self.persona_on = {p: tk.BooleanVar(value=p not in config["personas_off"]) for p in album_info.PERSONAS}
         self.recent_count = tk.StringVar(value=str(config.get("recent_count", RECENT_COUNT)))
         self.replay = tk.BooleanVar(value=config.get("replay_enabled", False))
         self.history = tk.StringVar()
@@ -677,6 +688,19 @@ class SettingsDialog(tk.Toplevel):
         self.sources_rows.pack(anchor="w", padx=(px(10), 0))
         self.source_widgets: dict[str, tuple] = {}
         self.build_sources()
+        # Who writes the comment: one of the ticked personas at random, never the same twice in a row.
+        personas = ttk.Frame(comment_box)
+        personas.pack(anchor="w", padx=(px(22), 0), pady=(px(6), 0))
+        self.personas_label = ttk.Label(personas, text="Comment personas (one of these writes each "
+                                                       "comment, at random, never the same twice in a row):")
+        self.personas_label.pack(anchor="w")
+        persona_grid = ttk.Frame(personas)
+        persona_grid.pack(anchor="w", padx=(px(10), 0))
+        self.persona_checks = []
+        for i, (persona, info) in enumerate(album_info.PERSONAS.items()):
+            check = ttk.Checkbutton(persona_grid, text=info["name"], variable=self.persona_on[persona])
+            check.grid(row=i // 4, column=i % 4, sticky="w", padx=(0, px(14)), pady=px(1))
+            self.persona_checks.append(check)
 
         self.webhook.trace_add("write", lambda *_: self.update_discord_options())
         self.album_info.trace_add("write", lambda *_: self.update_discord_options())
@@ -760,6 +784,7 @@ class SettingsDialog(tk.Toplevel):
             self.album_info_check.state(["disabled"])
         self.confirm_lookup_check.state(["!disabled"] if self.album_info.get() else ["disabled"])
         self.update_sources()
+        self.update_personas()
         if not self.webhook.get().strip():
             self.post.set(False)
             self.auto_post.set(False)
@@ -820,6 +845,12 @@ class SettingsDialog(tk.Toplevel):
             up.state(["!disabled"] if on and i > 0 else ["disabled"])
             down.state(["!disabled"] if on and i < last else ["disabled"])
             note["text"] = "" if has_key else "needs a Discogs token (above)"
+
+    def update_personas(self):
+        """Grey out the persona boxes with the comment off."""
+        on = self.album_info.get()
+        for widget in [self.personas_label] + self.persona_checks:
+            widget.state(["!disabled"] if on else ["disabled"])
 
     def update_artist_options(self):
         """Grey out the artist weightings in album mode, whichever album-count weighting contradicts
@@ -885,6 +916,10 @@ class SettingsDialog(tk.Toplevel):
             messagebox.showerror("Settings", "The AI comment needs at least one lookup service turned on "
                                  "(Discogs also needs a token).", parent=self)
             return
+        if self.album_info.get() and not any(v.get() for v in self.persona_on.values()):
+            messagebox.showerror("Settings", "The AI comment needs at least one persona turned on.",
+                                 parent=self)
+            return
         self.result = {
             "library_dir": self.library.get().strip(),
             "csv_path": self.csv_path.get().strip(),
@@ -897,6 +932,7 @@ class SettingsDialog(tk.Toplevel):
             "discogs_token": self.discogs_token.get().strip(),
             "lookup_order": list(self.lookup_order),
             "lookup_off": [s for s in self.lookup_order if not self.lookup_on[s].get()],
+            "personas_off": [p for p, on in self.persona_on.items() if not on.get()],
             "replay_enabled": self.replay.get(),
             "recent_count": recent_count,
             "pick_mode": self.pick_mode.get(),
@@ -1995,9 +2031,12 @@ class App:
             self.root.after(0, self.set_status, "Looking up album info...")
             try:
                 result = describe_album(artist, album, api_key=key, terms=terms,
-                                        order=lookup_order(self.config))
+                                        order=lookup_order(self.config), personas=personas_on(self.config),
+                                        last_persona=self.config.get("last_persona"))
             except Exception as e:  # a lookup bug must never cost the post
-                result = {"facts": None, "comment": None, "error": str(e)}
+                result = {"facts": None, "comment": None, "error": str(e), "persona": None}
+            if result.get("persona"):
+                self.root.after(0, self.remember_persona, result["persona"])
             self.root.after(0, self.set_status, "Posting to Discord...")
             # Keep comments (a no-match album always gets one), so Retry Post doesn't ask again;
             # retry errors such as every lookup service being down.
@@ -2005,9 +2044,18 @@ class App:
                 self.album_info_cache[(artist, album)] = result
             cached = result
         if cached["comment"]:
-            source = (cached["facts"] or {}).get("source")
-            return with_comment(message, cached["comment"]), f" (album info from {source})" if source else ""
+            persona = cached.get("persona")
+            notes = [f"album info from {source}"] if (source := (cached["facts"] or {}).get("source")) else []
+            if persona:
+                notes.append(f"comment by {album_info.persona_name(persona)}")
+            note = f" ({', '.join(notes)})" if notes else ""
+            return with_comment(message, cached["comment"], persona), note
         return message, f" (no album comment: {cached['error']})"
+
+    def remember_persona(self, persona: str) -> None:
+        """On the UI thread: save the persona that wrote the last comment, so the next one differs."""
+        self.config["last_persona"] = persona
+        save_config(self.config)
 
     def show_cover(self, artist: str, album: str) -> None:
         """Clear the cover, then load the album's cover image (if any) off the UI thread."""

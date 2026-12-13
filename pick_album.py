@@ -44,6 +44,10 @@ ALBUM_INFO = False
 # Lookup services for the comment, best first; the rest are fallbacks. "discogs" needs DISCOGS_TOKEN
 # in .env and is skipped without it. As in the GUI's Settings → "Look the album up on, in this order".
 LOOKUP_ORDER = ("musicbrainz", "discogs")
+# Personas the comment is written by, one at random per post (album_info.PERSONAS: "critic", "fanboy",
+# "jaded", "confused", "dry", "boomer", "punk"). As in the GUI's Settings → "Comment personas"; the
+# CLI keeps no state, so unlike the GUI it can pick the same persona twice in a row.
+PERSONAS = ("critic", "fanboy", "jaded", "confused", "dry", "boomer", "punk")
 
 if not WEBHOOK_URL:
     print(f"Error: {WEBHOOK_KEY} is not set. Add it to .env (see .env.example).")
@@ -200,10 +204,10 @@ if ALBUM_INFO:
     from album_info import describe, with_comment
     print("Looking up album info...")
     album_info.on_status = lambda text: print(f"   {text}")
-    info = describe(artist, album, order=LOOKUP_ORDER)
+    info = describe(artist, album, order=LOOKUP_ORDER, personas=PERSONAS)
     if info["comment"]:
-        message = with_comment(message, info["comment"])
-        print(f"   {info['comment']}\n")
+        message = with_comment(message, info["comment"], info["persona"])
+        print(f"   {album_info.persona_name(info['persona']) or 'Comment'}: {info['comment']}\n")
     else:
         print(f"No album comment: {info['error']}")
 payload = json.dumps({"content": message}).encode("utf-8")
