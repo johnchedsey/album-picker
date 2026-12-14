@@ -122,6 +122,16 @@ PERSONAS = {
                  "asking baffled questions. The confusion is about how strange it all is, not "
                  "ignorance: what you do say about the music must still be right",
     },
+    "clueless": {
+        "name": "Clueless", "emoji": "🤷",
+        "voice": "a mainstream listener who knows only what's on the radio and the big streaming "
+                 "playlists, and has no idea how they ended up in a channel playing this stuff. You "
+                 "have never heard of the band or anything like them, so you can only size it up "
+                 "against the chart pop you do know, and you're honestly baffled by the playlist and "
+                 "why your friends keep picking records like this. Good-natured, never snobbish or "
+                 "mean. Whatever you do say about the music must still be right; the joke is your "
+                 "frame of reference, not wrong facts",
+    },
     "dry": {
         "name": "Factual and dry", "emoji": "📋", "angle": False,
         "voice": "a dry, factual archivist. You say what the record is in plain, precise terms "
