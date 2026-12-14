@@ -45,9 +45,10 @@ ALBUM_INFO = False
 # in .env and is skipped without it. As in the GUI's Settings → "Look the album up on, in this order".
 LOOKUP_ORDER = ("musicbrainz", "discogs")
 # Personas the comment is written by, one at random per post (album_info.PERSONAS: "critic", "fanboy",
-# "jaded", "confused", "clueless", "dry", "boomer", "punk"). As in the GUI's Settings → "Comment
-# personas"; the CLI keeps no state, so unlike the GUI it can pick the same persona twice in a row.
-PERSONAS = ("critic", "fanboy", "jaded", "confused", "clueless", "dry", "boomer", "punk")
+# "jaded", "confused", "clueless", "stoner", "dry", "boomer", "punk"). As in the GUI's Settings →
+# "Comment personas"; the CLI keeps no state, so unlike the GUI it can pick the same persona twice in
+# a row.
+PERSONAS = ("critic", "fanboy", "jaded", "confused", "clueless", "stoner", "dry", "boomer", "punk")
 
 if not WEBHOOK_URL:
     print(f"Error: {WEBHOOK_KEY} is not set. Add it to .env (see .env.example).")
