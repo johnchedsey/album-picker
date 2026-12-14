@@ -89,7 +89,7 @@ MODEL = "claude-haiku-5-5"   # cheap and plenty for a one-liner
 # Haiku 5.5 thinks by default. "medium" (its default) follows the guardrail rules noticeably better
 # than "low"; the headroom stops thinking from crowding out the reply (only tokens used are billed).
 EFFORT = "medium"
-MAX_TOKENS = 1024
+MAX_TOKENS = 2048
 MAX_COMMENT_CHARS = 600  # Discord messages are capped at 2000 characters
 
 # Who writes the comment: one persona per comment, at random but never the same one twice in a row
@@ -211,23 +211,24 @@ COMMENT_ANGLES = (
 )
 
 # Regulars in the Discord channel. Now and then a comment name-drops one of them at random (no real
-# connection to the album implied), or asks Alec how he knows someone in the band. One roll per
-# comment: ALEC_QUESTION_CHANCE for the question, else NAME_DROP_CHANCE for a name-drop.
+# connection to the album implied), or ends with a pretentious remark aimed at Alec. One roll per
+# comment: ALEC_REMARK_CHANCE for the remark, else NAME_DROP_CHANCE for a name-drop.
 FRIENDS = ("Roger", "Alec", "Rob", "Steev", "Stretch", "Mark", "Thomas")
 NAME_DROP_CHANCE = 0.35
-ALEC_QUESTION_CHANCE = 0.1
+ALEC_REMARK_CHANCE = 0.1
 
 
 def friend_nudge():
-    """Extra instruction for the user message: usually "", sometimes a name-drop or the Alec question."""
+    """Extra instruction for the user message: usually "", sometimes a name-drop or the Alec remark."""
     roll = random.random()
-    if roll < ALEC_QUESTION_CHANCE:
-        return ("\n\nAlso, end by asking Alec (a friend in the channel) how he knows someone in the "
-                "band, as if he obviously does. Name a specific member when you're sure of one (from "
-                "the facts or what you know); only if you aren't, say \"the drummer\", \"the bassist\" "
-                "or similar. This "
-                "question may be an extra short sentence.")
-    if roll < ALEC_QUESTION_CHANCE + NAME_DROP_CHANCE:
+    if roll < ALEC_REMARK_CHANCE:
+        return ("\n\nAlso, end with one short sentence to Alec (a friend in the channel) in which "
+                "YOU are being pretentious, not him: talking down to him, showing off your own "
+                "taste or insight, the way your character would (their kind of snobbery, in "
+                "their own words and frame of reference). Don't mock him for being pretentious, "
+                "and don't name-drop philosophers or critics (no Adorno). It's still bound by "
+                "every rule above (nothing invented about the music).")
+    if roll < ALEC_REMARK_CHANCE + NAME_DROP_CHANCE:
         name = random.choice(FRIENDS)
         return (f"\n\nAlso, work in a casual mention of {name}, a friend in the channel (a jab, "
                 f"a dedication, a guess at how {name} will take it). It's a running bit: {name} has "
