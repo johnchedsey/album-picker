@@ -451,8 +451,13 @@ def display_album(name: str, artist: str = "") -> str:
     return name
 
 
-def discord_message(artist: str, album: str) -> str:
-    return f"💿 Up Next: **{display_artist(artist)}** — *{display_album(album, artist)}*"
+def discord_message(artist: str, album: str, info: dict | None = None) -> str:
+    """The Discord post for this album folder. With an album_info.describe() result (info), its
+    searched names (cleaned, or as edited in LookupDialog) replace the folder names."""
+    names = (display_artist(artist), display_album(album, artist))
+    if info:
+        names = album_info.message_names(info, *names)
+    return "💿 Up Next: **{}** — *{}*".format(*names)
 
 
 def time_since(date_str: str) -> str:
@@ -1651,11 +1656,10 @@ class App:
         if choice is None:
             return
         terms, skip = choice
-        message = discord_message(artist, album)
         self.set_status("Posting to Discord...")
 
         def worker():
-            full, note = self.add_album_info(artist, album, message, terms, skip)
+            full, note = self.add_album_info(artist, album, terms, skip)
             ok, status = post_to_discord(url, full)
             self.root.after(0, self.set_status, status + note)
 
@@ -1957,14 +1961,14 @@ class App:
                 self.update_post_button()
             return
         terms, skip = choice
-        message, request = self.post_message, self.post_request
+        request = self.post_request
         self.post_btn.configure(text="Posting to Discord")
         self.post_btn.state(["disabled"])
         self.set_posting(True)
         self.set_status("Posting to Discord...")
 
         def worker():
-            full, note = self.add_album_info(artist, album, message, terms, skip)
+            full, note = self.add_album_info(artist, album, terms, skip)
             ok, status = post_to_discord(url, full)
             self.root.after(0, done, ok, status + note)
 
@@ -2016,16 +2020,17 @@ class App:
         self.lookup_terms[(artist, album)] = dlg.result
         return dlg.result, False
 
-    def add_album_info(self, artist: str, album: str, message: str,
+    def add_album_info(self, artist: str, album: str,
                        terms: tuple[str, str] | None = None, skip: bool = False) -> tuple[str, str]:
-        """Off the UI thread: the Discord message with the album comment added, if that is on, and a
-        note for the status line when no comment could be added. Never stops the post itself.
-        terms and skip come from confirm_album_info()."""
+        """Off the UI thread: the Discord message for this album with the album comment added, if
+        that is on, and a note for the status line when no comment could be added. Never stops the
+        post itself. With a lookup, the message names the album as it was searched (cleaned, or as
+        edited in LookupDialog), not by its folder names. terms and skip come from confirm_album_info()."""
         key = self.config.get("anthropic_api_key", "")
         if not (self.config.get("album_info") and key):
-            return message, ""
+            return discord_message(artist, album), ""
         if skip:
-            return message, " (posted without an album comment)"
+            return discord_message(artist, album), " (posted without an album comment)"
         cached = self.album_info_cache.get((artist, album))
         if cached is None:
             self.root.after(0, self.set_status, "Looking up album info...")
@@ -2043,6 +2048,7 @@ class App:
             if result["comment"]:
                 self.album_info_cache[(artist, album)] = result
             cached = result
+        message = discord_message(artist, album, cached)
         if cached["comment"]:
             persona = cached.get("persona")
             notes = [f"album info from {source}"] if (source := (cached["facts"] or {}).get("source")) else []

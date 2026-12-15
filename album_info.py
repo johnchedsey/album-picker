@@ -380,11 +380,18 @@ def _is_country(s):
 def _is_noise_group(content):
     """A bracketed group that isn't part of the title: only noise words and numbers ("[flac, cd]",
     "(2016)"), any file-format word ("[44100 khz 16 bits]"), a barcode ("{Label, 4251804198011}"),
-    or a catalog number, also after a year and format ("[1997 CD - AMREP 065]")."""
+    or a catalog number, also after a year and format ("[1997 CD - AMREP 065]") or between a year
+    and a country ("[1998 GUN 158 Germany]")."""
     if _is_catalog_number(content):
         return True  # "[BLACKEST034]", "(COY284-23)", "{SOM 876D}"
     if _is_country(content):
         return True  # "Kaarne [FIN] - ...", "(us) 2020 - Doomfall"
+    words = content.split()
+    year = bool(words) and re.fullmatch(YEAR_RE, words[0]) is not None
+    body = words[1:] if year else words
+    country = next((i for i in range(1, len(body)) if _is_country(" ".join(body[i:]))), len(body))
+    if (year or country < len(body)) and _is_catalog_number(" ".join(body[:country])):
+        return True  # a release's year, catalog number and country: "[1998 GUN 158 Germany]"
     head, sep, tail = content.rpartition(" - ")
     if sep and _is_catalog_number(tail, 1) and _tokens(head) and all(
             _is_noise_token(t) or t == "inch" for t in _tokens(head)):
@@ -1152,25 +1159,39 @@ def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, orde
     personas: the persona ids to choose from (default: all); last_persona is avoided if there's
     another (pick_persona()); persona forces one.
 
-    Returns {"facts": dict | None, "comment": str | None, "error": str | None, "persona": str | None}.
+    Returns {"facts": dict | None, "comment": str | None, "error": str | None, "persona": str | None,
+    "terms": (artist, album)}.
     persona is the id of the persona that wrote the comment (None without one, or for a canned line).
+    terms are the names searched (the given terms, else search_terms()), for the Discord message
+    (message_names()); album is "" for an artist-only lookup.
     If no service finds anything, the comment is a cheeky line about the album's obscurity
     (write_obscure_comment(), never None) and facts stays None. If a service can't be reached
     and none found anything, there is no comment and error says why (it might be a well-known album).
     """
+    searched = tuple(t.strip() for t in (terms or search_terms(artist_raw, album_raw)))
     try:
         facts = lookup_facts(artist_raw, album_raw, terms, order)
     except LookupServiceError as e:
-        return {"facts": None, "comment": None, "error": str(e), "persona": None}
+        return {"facts": None, "comment": None, "error": str(e), "persona": None, "terms": searched}
     if not use_llm:
-        return {"facts": facts, "comment": None, "persona": None,
+        return {"facts": facts, "comment": None, "persona": None, "terms": searched,
                 "error": None if facts else f"no match on {service_names(order)}"}
     persona = persona if persona in PERSONAS else pick_persona(personas, last_persona)
     if facts is None:
         comment, canned = write_obscure_comment(artist_raw, album_raw, persona, api_key, terms)
-        return {"facts": None, "comment": comment, "error": None, "persona": None if canned else persona}
+        return {"facts": None, "comment": comment, "error": None, "terms": searched,
+                "persona": None if canned else persona}
     comment, error = write_comment(facts, persona, api_key)
-    return {"facts": facts, "comment": comment, "error": error, "persona": persona if comment else None}
+    return {"facts": facts, "comment": comment, "error": error, "terms": searched,
+            "persona": persona if comment else None}
+
+
+def message_names(result, artist, album):
+    """The (artist, album) for the Discord message: the names describe() searched (cleaned, or as
+    the user edited them) in place of the display names given, each kept where its term is empty
+    (an artist-only lookup has no album) or there is no result."""
+    searched_artist, searched_album = (result or {}).get("terms") or ("", "")
+    return searched_artist or artist, searched_album or album
 
 
 def persona_name(persona):

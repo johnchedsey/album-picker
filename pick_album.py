@@ -206,6 +206,9 @@ if ALBUM_INFO:
     print("Looking up album info...")
     album_info.on_status = lambda text: print(f"   {text}")
     info = describe(artist, album, order=LOOKUP_ORDER, personas=PERSONAS)
+    # Name the album as it was searched (cleaned folder names), not by its folder names.
+    names = album_info.message_names(info, display_artist(artist), display_album(album, artist))
+    message = "💿 Up Next: **{}** — *{}*".format(*names)
     if info["comment"]:
         message = with_comment(message, info["comment"], info["persona"])
         print(f"   {album_info.persona_name(info['persona']) or 'Comment'}: {info['comment']}\n")
