@@ -90,7 +90,7 @@ MODEL = "claude-haiku-5-5"   # cheap and plenty for a one-liner
 # than "low"; the headroom stops thinking from crowding out the reply (only tokens used are billed).
 EFFORT = "medium"
 MAX_TOKENS = 2048
-MAX_COMMENT_CHARS = 600  # Discord messages are capped at 2000 characters
+MAX_COMMENT_CHARS = 480  # cut at a sentence end (shorten_comment()); Discord caps a message at 2000
 
 # Who writes the comment: one persona per comment, at random but never the same one twice in a row
 # (pick_persona()). "voice" goes into the system prompt; "emoji" replaces the 🤖 in the Discord post
@@ -1143,9 +1143,21 @@ def ask_claude(system, user, api_key=None):
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
     if not text:
         return None, "Claude returned an empty comment"
-    if len(text) > MAX_COMMENT_CHARS:
-        text = text[:MAX_COMMENT_CHARS - 1].rstrip() + "…"
-    return text, None
+    return shorten_comment(text), None
+
+
+def shorten_comment(text, limit=None):
+    """Cut a comment over MAX_COMMENT_CHARS at its last full sentence that fits; failing that
+    (one long sentence), at the last whole word, with "…"."""
+    limit = limit or MAX_COMMENT_CHARS
+    if len(text) <= limit:
+        return text
+    head = text[:limit + 1]  # one extra character, to see whether a sentence ends right at the limit
+    ends = [m.end() for m in re.finditer(r"[.!?…][\"”’')\]]*(?=\s)", head) if m.end() <= limit]
+    if ends:
+        return text[:ends[-1]]
+    cut = head[:limit].rsplit(None, 1)[0] if " " in head[:limit] else text[:limit - 1]
+    return cut.rstrip(" ,;:–—-") + "…"
 
 
 # --- Public entry points --------------------------------------------------
