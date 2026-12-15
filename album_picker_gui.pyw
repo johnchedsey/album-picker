@@ -32,7 +32,7 @@ from typing import Callable
 from tkinter import filedialog, font, messagebox, ttk
 
 import album_info
-from album_info import describe as describe_album, search_terms, with_comment
+from album_info import describe as describe_album, search_terms, with_info
 from audiolength import AUDIO_EXTS, album_length, format_length
 from envfile import ANTHROPIC_KEY, DISCOGS_KEY, WEBHOOK_KEY, get_env, set_env
 from version import __version__
@@ -68,7 +68,10 @@ DEFAULT_CONFIG = {
     "post_to_discord": True,
     "auto_post": False,  # post each pick to Discord as soon as it is made
     "anthropic_api_key": "",  # secret: lives in .env, never in the JSON config
-    "album_info": False,  # add a Claude comment, checked against a lookup service, under each Discord post
+    "album_info": False,  # add album info under each Discord post (album_info_mode says what)
+    # "comment": a Claude comment, checked against a lookup service (needs the Anthropic API key);
+    # "genres": the release year and genres from every lookup service (album_info.MODES)
+    "album_info_mode": "comment",
     "confirm_lookup": True,  # show the lookup's search terms (editable) before each lookup
     "discogs_token": "",  # secret: lives in .env, never in the JSON config
     # Lookup services for the comment, best first (the rest are fallbacks), and those turned off.
@@ -124,7 +127,18 @@ def load_config() -> dict:
     config["lookup_order"] = list(dict.fromkeys(order + list(album_info.DEFAULT_ORDER)))
     config["lookup_off"] = [s for s in config.get("lookup_off") or [] if s in album_info.SERVICES]
     config["personas_off"] = [p for p in config.get("personas_off") or [] if p in album_info.PERSONAS]
+    if config.get("album_info_mode") not in album_info.MODES:
+        config["album_info_mode"] = "comment"
     return config
+
+
+def album_info_mode(config: dict) -> str | None:
+    """What album info to add under Discord posts: "comment" or "genres", or None when it's off
+    (or the comment is chosen but there's no Anthropic API key)."""
+    if not config.get("album_info"):
+        return None
+    mode = config.get("album_info_mode", "comment")
+    return None if mode == "comment" and not config.get("anthropic_api_key") else mode
 
 
 def lookup_order(config: dict) -> list[str]:
@@ -619,6 +633,7 @@ class SettingsDialog(tk.Toplevel):
         self.auto_post = tk.BooleanVar(value=config.get("auto_post", False))
         self.api_key = tk.StringVar(value=config.get("anthropic_api_key", ""))
         self.album_info = tk.BooleanVar(value=config.get("album_info", False))
+        self.info_mode = tk.StringVar(value=config.get("album_info_mode", "comment"))
         self.confirm_lookup = tk.BooleanVar(value=config.get("confirm_lookup", True))
         self.discogs_token = tk.StringVar(value=config.get("discogs_token", ""))
         self.lookup_order = list(config["lookup_order"])
@@ -667,7 +682,8 @@ class SettingsDialog(tk.Toplevel):
             command=lambda: self.auto_post.get() or self.post.set(True))
         self.auto_post_check.grid(row=6, column=1, sticky="w", pady=px(4), padx=px(6))
 
-        # The album comment: facts from the lookup services, written up by Claude (album_info.py).
+        # Album info under the post (album_info.py): facts from the lookup services, written up by
+        # Claude, or just the release year and genres they list.
         ttk.Label(frm, text="Anthropic API key:").grid(row=7, column=0, sticky="w", pady=px(4))
         ttk.Entry(frm, textvariable=self.api_key, width=60, show="•").grid(row=7, column=1, sticky="ew", padx=px(6))
         ttk.Label(frm, text="Discogs token:").grid(row=8, column=0, sticky="w", pady=px(4))
@@ -676,9 +692,17 @@ class SettingsDialog(tk.Toplevel):
         comment_box = ttk.Frame(frm)
         comment_box.grid(row=9, column=1, sticky="w", pady=px(4), padx=px(6))
         self.album_info_check = ttk.Checkbutton(
-            comment_box, text="Add an AI comment about the album to Discord posts (facts from a music "
-                              "database, written up by Claude)", variable=self.album_info)
+            comment_box, text="Add album info to Discord posts", variable=self.album_info)
         self.album_info_check.pack(anchor="w")
+        self.mode_comment_radio = ttk.Radiobutton(
+            comment_box, text="AI comment (facts from a music database, written up by Claude; "
+                              "needs the Anthropic API key)",
+            variable=self.info_mode, value="comment")
+        self.mode_comment_radio.pack(anchor="w", padx=(px(22), 0), pady=(px(4), 0))
+        self.mode_genres_radio = ttk.Radiobutton(
+            comment_box, text="Release year and genres (from every lookup service below, combined; no AI)",
+            variable=self.info_mode, value="genres")
+        self.mode_genres_radio.pack(anchor="w", padx=(px(22), 0), pady=(px(2), 0))
         self.confirm_lookup_check = ttk.Checkbutton(
             comment_box, text="Confirm the album search (artist and album) before posting",
             variable=self.confirm_lookup)
@@ -686,8 +710,7 @@ class SettingsDialog(tk.Toplevel):
         # The lookup services, best first: the first that finds the album wins, the rest are fallbacks.
         sources = ttk.Frame(comment_box)
         sources.pack(anchor="w", padx=(px(22), 0), pady=(px(6), 0))
-        self.sources_label = ttk.Label(sources, text="Look the album up on, in this order (the first "
-                                                     "that finds it is used, the rest are fallbacks):")
+        self.sources_label = ttk.Label(sources)
         self.sources_label.pack(anchor="w")
         self.sources_rows = ttk.Frame(sources)
         self.sources_rows.pack(anchor="w", padx=(px(10), 0))
@@ -709,6 +732,7 @@ class SettingsDialog(tk.Toplevel):
 
         self.webhook.trace_add("write", lambda *_: self.update_discord_options())
         self.album_info.trace_add("write", lambda *_: self.update_discord_options())
+        self.info_mode.trace_add("write", lambda *_: self.update_discord_options())
         self.auto_post.trace_add("write", lambda *_: self.update_discord_options())
         self.api_key.trace_add("write", lambda *_: self.update_discord_options())
         self.discogs_token.trace_add("write", lambda *_: self.update_sources())
@@ -779,15 +803,22 @@ class SettingsDialog(tk.Toplevel):
 
     def update_discord_options(self):
         """Without a webhook neither Discord option applies; auto-post makes the button redundant.
-        The album comment needs both the webhook and an Anthropic API key."""
-        if self.webhook.get().strip() and self.api_key.get().strip():
+        Album info needs the webhook; the AI comment also needs an Anthropic API key (without one,
+        the year-and-genres mode is chosen instead)."""
+        if not self.api_key.get().strip() and self.info_mode.get() == "comment":
+            self.info_mode.set("genres")  # re-runs this method through the trace
+            return
+        if self.webhook.get().strip():
             self.album_info_check.state(["!disabled"])
         elif self.album_info.get():
             self.album_info.set(False)  # re-runs this method through the trace
             return
         else:
             self.album_info_check.state(["disabled"])
-        self.confirm_lookup_check.state(["!disabled"] if self.album_info.get() else ["disabled"])
+        on = self.album_info.get()
+        self.mode_comment_radio.state(["!disabled"] if on and self.api_key.get().strip() else ["disabled"])
+        self.mode_genres_radio.state(["!disabled"] if on else ["disabled"])
+        self.confirm_lookup_check.state(["!disabled"] if on else ["disabled"])
         self.update_sources()
         self.update_personas()
         if not self.webhook.get().strip():
@@ -842,6 +873,10 @@ class SettingsDialog(tk.Toplevel):
             return  # called by a trace before build_sources() ran
         on = self.album_info.get()
         self.sources_label.state(["!disabled"] if on else ["disabled"])
+        self.sources_label["text"] = (
+            "Look the album up on (every one ticked is searched; the year and genres are combined, "
+            "in this order):" if self.info_mode.get() == "genres" else
+            "Look the album up on, in this order (the first that finds it is used, the rest are fallbacks):")
         last = len(self.lookup_order) - 1
         for i, service in enumerate(self.lookup_order):
             check, up, down, note = self.source_widgets[service]
@@ -852,8 +887,8 @@ class SettingsDialog(tk.Toplevel):
             note["text"] = "" if has_key else "needs a Discogs token (above)"
 
     def update_personas(self):
-        """Grey out the persona boxes with the comment off."""
-        on = self.album_info.get()
+        """Grey out the persona boxes with the comment off (or the year-and-genres mode chosen)."""
+        on = self.album_info.get() and self.info_mode.get() == "comment"
         for widget in [self.personas_label] + self.persona_checks:
             widget.state(["!disabled"] if on else ["disabled"])
 
@@ -918,10 +953,11 @@ class SettingsDialog(tk.Toplevel):
             skip_count = 10  # option is off; keep a sane value for when it's turned on
         if self.album_info.get() and not any(
                 self.lookup_on[s].get() and self.source_has_key(s) for s in self.lookup_order):
-            messagebox.showerror("Settings", "The AI comment needs at least one lookup service turned on "
+            messagebox.showerror("Settings", "Album info needs at least one lookup service turned on "
                                  "(Discogs also needs a token).", parent=self)
             return
-        if self.album_info.get() and not any(v.get() for v in self.persona_on.values()):
+        if self.album_info.get() and self.info_mode.get() == "comment" and \
+                not any(v.get() for v in self.persona_on.values()):
             messagebox.showerror("Settings", "The AI comment needs at least one persona turned on.",
                                  parent=self)
             return
@@ -933,6 +969,7 @@ class SettingsDialog(tk.Toplevel):
             "auto_post": self.auto_post.get(),
             "anthropic_api_key": self.api_key.get().strip(),
             "album_info": self.album_info.get(),
+            "album_info_mode": self.info_mode.get(),
             "confirm_lookup": self.confirm_lookup.get(),
             "discogs_token": self.discogs_token.get().strip(),
             "lookup_order": list(self.lookup_order),
@@ -1119,14 +1156,14 @@ class SyncDialog(tk.Toplevel):
 
 
 class LookupDialog(tk.Toplevel):
-    """Confirm (or edit) the artist and album about to be searched for the AI comment, on the
-    lookup services named in sources ("MusicBrainz, then Discogs").
+    """Confirm (or edit) the artist and album about to be searched for the album info (mode, as
+    album_info.MODES), on the lookup services named in sources ("MusicBrainz, then Discogs").
 
-    result: (artist, album) to search, "skip" to post without a comment, or None to cancel the post.
+    result: (artist, album) to search, "skip" to post without album info, or None to cancel the post.
     """
 
     def __init__(self, parent: tk.Tk, artist_raw: str, album_raw: str, artist: str, album: str,
-                 sources: str):
+                 sources: str, mode: str = "comment"):
         super().__init__(parent)
         self.title("Look up album info")
         self.transient(parent)
@@ -1138,7 +1175,8 @@ class LookupDialog(tk.Toplevel):
         frm = ttk.Frame(self, padding=px(12))
         frm.pack(fill="both", expand=True)
         frm.columnconfigure(1, weight=1)
-        ttk.Label(frm, text=f"Before posting, the album is looked up on {sources} for the AI comment. "
+        what = "the AI comment" if mode == "comment" else "its release year and genres"
+        ttk.Label(frm, text=f"Before posting, the album is looked up on {sources} for {what}. "
                             "Check the search terms, or fix them if the folder name fooled the cleanup.",
                   wraplength=px(460), justify="left").grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(frm, text="Folder:", foreground="gray").grid(row=1, column=0, sticky="nw", pady=(px(10), 0))
@@ -1156,7 +1194,8 @@ class LookupDialog(tk.Toplevel):
         btns.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(px(12), 0))
         self.search_btn = ttk.Button(btns, text="Search", command=self.on_search, default="active")
         self.search_btn.pack(side="right", padx=(px(4), 0))
-        ttk.Button(btns, text="Post without comment", command=self.on_skip).pack(side="right", padx=px(4))
+        ttk.Button(btns, text="Post without comment" if mode == "comment" else "Post without album info",
+                   command=self.on_skip).pack(side="right", padx=px(4))
         ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right")
         self.artist.trace_add("write", lambda *_: self.search_btn.state(
             ["!disabled"] if self.artist.get().strip() else ["disabled"]))
@@ -1991,9 +2030,8 @@ class App:
     def lookup_needs_confirm(self, artist: str, album: str) -> bool:
         """Whether posting this album will show LookupDialog: the comment is on, the confirm
         setting is on, and there's no saved comment (which would mean nothing is looked up)."""
-        return bool(self.config.get("album_info") and self.config.get("anthropic_api_key")
-                    and self.config.get("confirm_lookup", True)
-                    and (artist, album) not in self.album_info_cache)
+        return bool(album_info_mode(self.config) and self.config.get("confirm_lookup", True)
+                    and not self.cached_album_info(artist, album))
 
     def confirm_album_info(self, artist: str, album: str) -> tuple[tuple[str, str] | None, bool] | None:
         """On the UI thread, before a post: let the user check (or edit) the lookup's search terms.
@@ -2006,8 +2044,11 @@ class App:
             return None, False
         default = search_terms(artist, album)
         shown = self.lookup_terms.get((artist, album), default)
-        sources = album_info.service_names(lookup_order(self.config)) or "the lookup services"
-        dlg = LookupDialog(self.root, artist, album, *shown, sources)
+        mode = album_info_mode(self.config)
+        order = lookup_order(self.config)
+        sources = ((album_info.service_names(order).replace(", then ", " and ") if mode == "genres"
+                    else album_info.service_names(order)) or "the lookup services")
+        dlg = LookupDialog(self.root, artist, album, *shown, sources, mode)
         self.root.wait_window(dlg)
         if dlg.result is None:
             self.set_status("Post cancelled.")
@@ -2026,37 +2067,48 @@ class App:
         that is on, and a note for the status line when no comment could be added. Never stops the
         post itself. With a lookup, the message names the album as it was searched (cleaned, or as
         edited in LookupDialog), not by its folder names. terms and skip come from confirm_album_info()."""
-        key = self.config.get("anthropic_api_key", "")
-        if not (self.config.get("album_info") and key):
+        mode = album_info_mode(self.config)
+        if not mode:
             return discord_message(artist, album), ""
+        what = "an album comment" if mode == "comment" else "album info"
         if skip:
-            return discord_message(artist, album), " (posted without an album comment)"
-        cached = self.album_info_cache.get((artist, album))
+            return discord_message(artist, album), f" (posted without {what})"
+        cached = self.cached_album_info(artist, album)
         if cached is None:
             self.root.after(0, self.set_status, "Looking up album info...")
             try:
-                result = describe_album(artist, album, api_key=key, terms=terms,
-                                        order=lookup_order(self.config), personas=personas_on(self.config),
-                                        last_persona=self.config.get("last_persona"))
+                result = describe_album(artist, album, api_key=self.config.get("anthropic_api_key", ""),
+                                        terms=terms, order=lookup_order(self.config),
+                                        personas=personas_on(self.config),
+                                        last_persona=self.config.get("last_persona"), mode=mode)
             except Exception as e:  # a lookup bug must never cost the post
-                result = {"facts": None, "comment": None, "error": str(e), "persona": None}
+                result = {"facts": None, "comment": None, "error": str(e), "persona": None, "mode": mode}
             if result.get("persona"):
                 self.root.after(0, self.remember_persona, result["persona"])
             self.root.after(0, self.set_status, "Posting to Discord...")
-            # Keep comments (a no-match album always gets one), so Retry Post doesn't ask again;
-            # retry errors such as every lookup service being down.
+            # Keep comments (a no-match album always gets one) and year/genre lines, so Retry Post
+            # doesn't ask again; retry errors such as every lookup service being down.
             if result["comment"]:
                 self.album_info_cache[(artist, album)] = result
             cached = result
         message = discord_message(artist, album, cached)
         if cached["comment"]:
             persona = cached.get("persona")
-            notes = [f"album info from {source}"] if (source := (cached["facts"] or {}).get("source")) else []
+            facts = cached["facts"] or {}
+            notes = [f"album info from {facts['source']}"] if facts.get("source") else []
+            if facts.get("failed"):
+                notes.append(f"{facts['failed']} failed")
             if persona:
                 notes.append(f"comment by {album_info.persona_name(persona)}")
             note = f" ({', '.join(notes)})" if notes else ""
-            return with_comment(message, cached["comment"], persona), note
-        return message, f" (no album comment: {cached['error']})"
+            return with_info(message, cached), note
+        return message, f" (no {'album comment' if mode == 'comment' else 'album info'}: {cached['error']})"
+
+    def cached_album_info(self, artist: str, album: str) -> dict | None:
+        """The saved describe() result for this album, if it was made in the current album info
+        mode (one from before a change in Settings doesn't count)."""
+        cached = self.album_info_cache.get((artist, album))
+        return cached if cached and cached.get("mode", "comment") == album_info_mode(self.config) else None
 
     def remember_persona(self, persona: str) -> None:
         """On the UI thread: save the persona that wrote the last comment, so the next one differs."""

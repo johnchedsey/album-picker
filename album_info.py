@@ -12,6 +12,10 @@ Pipeline:
          fallbacks (MusicBrainz, Discogs: real facts, the guardrail)
       -> Anthropic API (an opinion from Claude's own knowledge, checked against those facts)
 
+Or, with describe(mode="genres"), no Claude at all: the album is looked up on every service and the
+line under the post is just its release year (the earliest one given) and the genres/styles they
+list, combined ("Released 1991 · Grunge, Alternative Rock, Rock, Punk Rock").
+
 Secrets and contact info come from .env next to the scripts (see .env.example), or real
 environment variables of the same name:
     ANTHROPIC_API_KEY     - needed for the comment
@@ -23,6 +27,7 @@ Usage (CLI):
     python album_info.py "Chesterfield Kings, the" "2024 - We're Still All The Same" --facts   # no LLM call
     python album_info.py "Coffin Break" "Coffin_Break-Revival-16BIT-WEB-FLAC-2025-SDR" --source discogs
     python album_info.py "Nirvana" "Nevermind" --persona boomer   # a given persona instead of a random one
+    python album_info.py "Nirvana" "Nevermind" --genres   # the year-and-genres line, from every service
 
 Usage (import):
     from album_info import describe
@@ -33,6 +38,7 @@ Usage (import):
     result["error"]    # short reason when there is no comment, else None
     result["persona"]  # id of the PERSONAS voice that wrote the comment (None for a canned line);
                        # with_comment(message, result["comment"], result["persona"]) adds its emoji
+    with_info(message, result)   # adds a comment or a mode="genres" line, whichever it is
 
 Dependencies: Python standard library only (like the rest of the app, so the exe needs nothing extra).
 """
@@ -78,6 +84,10 @@ SERVICES = {
     "discogs": {"name": "Discogs", "key": DISCOGS_KEY},
 }
 DEFAULT_ORDER = ("musicbrainz", "discogs")
+
+# What goes under the Discord post (describe(mode=...)): a Claude comment, or just the release year
+# and genres the lookup services list (no Claude, so no API key needed).
+MODES = {"comment": "AI comment", "genres": "Release year and genres"}
 
 # Optional callback(text) for progress worth showing on a status line while a lookup runs
 # (a busy service being retried, a fallback to the next service). Called off the UI thread.
@@ -960,7 +970,8 @@ def dg_album_facts(candidates, variants):
         facts["album_type"] = kinds[0]
     if record.get("year"):  # the master's year is the original release, not a reissue's
         facts["first_release_date"] = str(record["year"])
-    genres = list(dict.fromkeys((record.get("genres") or []) + (record.get("styles") or [])))
+    # Styles ("Grunge") first: they say more than the broad genres ("Rock").
+    genres = list(dict.fromkeys((record.get("styles") or []) + (record.get("genres") or [])))
     if genres:
         facts["album_genres"] = genres
     labels = [_dg_name(l.get("name")) for l in (release or {}).get("labels") or []]
@@ -1012,6 +1023,28 @@ def service_names(order=None):
     return ", then ".join(SERVICES[s]["name"] for s in available_services(order))
 
 
+def _search_inputs(artist_raw, album_raw, terms=None):
+    """(artist candidates, album title variants, cleaned title, year from the folder name) to
+    search for; with terms, exactly those (no variants), and an empty album searches no title."""
+    candidates = clean_artist_candidates(artist_raw)
+    title, year = clean_album(album_raw, candidates)
+    variants = title_variants(title, candidates) if title else []
+    if terms:
+        artist, title = (t.strip() for t in terms)
+        candidates, variants = [artist], ([title] if title else [])
+    return candidates, variants, title, year
+
+
+def _ask(service, step, candidates, variants, errors):
+    """One service's album (step 0) or artist-only (step 1) facts, or None; a failure is noted
+    in errors (service id -> message) instead of raised."""
+    try:
+        return LOOKUPS[service][step](candidates, *([variants] if step == 0 else []))
+    except LookupServiceError as e:
+        errors[service] = str(e)
+        return None
+
+
 def lookup_facts(artist_raw, album_raw, terms=None, order=None):
     """Return a dict of facts about the album, or None if no service knows it.
 
@@ -1023,24 +1056,14 @@ def lookup_facts(artist_raw, album_raw, terms=None, order=None):
     Raises LookupServiceError when nothing was found and a service couldn't be asked (or none is
     available), so an outage isn't mistaken for "no match".
     """
-    candidates = clean_artist_candidates(artist_raw)
-    title, year = clean_album(album_raw, candidates)
-    variants = title_variants(title, candidates) if title else []
-    if terms:
-        artist, title = (t.strip() for t in terms)
-        candidates, variants = [artist], ([title] if title else [])
+    candidates, variants, title, year = _search_inputs(artist_raw, album_raw, terms)
     services = available_services(order)
     if not services:
         raise LookupServiceError("no lookup service is turned on (Discogs needs a token)")
-
     errors = {}
 
     def ask(service, step):
-        try:
-            return LOOKUPS[service][step](candidates, *([variants] if step == 0 else []))
-        except LookupServiceError as e:
-            errors[service] = str(e)
-            return None
+        return _ask(service, step, candidates, variants, errors)
 
     facts, source = None, None
     if variants:
@@ -1069,6 +1092,118 @@ def lookup_facts(artist_raw, album_raw, terms=None, order=None):
     if year:
         facts.setdefault("year_from_filename", year)
     return facts
+
+
+def lookup_all(artist_raw, album_raw, terms=None, order=None):
+    """The album's facts from every available service (not just the first that finds it), for
+    combining them: [(service id, facts)] in order. If none has the album, the first service that
+    knows the artist gives artist-only facts (a one-item list). Returns ([], errors) for no match.
+    errors maps a service that failed to why. Raises LookupServiceError when nothing was found
+    and a service failed (or none is available), as lookup_facts() does."""
+    candidates, variants, _title, _year = _search_inputs(artist_raw, album_raw, terms)
+    services = available_services(order)
+    if not services:
+        raise LookupServiceError("no lookup service is turned on (Discogs needs a token)")
+    errors, found = {}, []
+    for service in services if variants else []:
+        _status(f"Looking the album up on {SERVICES[service]['name']}...")
+        facts = _ask(service, 0, candidates, variants, errors)
+        if facts:
+            found.append((service, facts))
+    if not found:  # nobody has the album: the artist alone, from a service that answered
+        for service in services:
+            if service not in errors:
+                facts = _ask(service, 1, candidates, variants, errors)
+                if facts:
+                    found.append((service, facts))
+                    break
+    if not found and errors:
+        raise LookupServiceError("; ".join(errors.values()))
+    return found, errors
+
+
+# --- Year and genres (no Claude) -----------------------------------------
+# The other album info style: the release year and the genres/styles the services list, combined
+# into one line, instead of a comment.
+
+GENRE_LIMIT = 6  # genres in the line, at most
+# Genre words that stay as they are (lowercase) or are written in capitals when MusicBrainz's
+# lowercase genres are capitalized ("drum and bass" -> "Drum and Bass", "uk garage" -> "UK Garage").
+GENRE_SMALL_WORDS = {"and", "n", "of", "the", "in", "a", "de", "la", "y"}
+GENRE_ACRONYMS = {"uk", "us", "edm", "idm", "ebm", "aor", "dj", "mpb", "nwobhm", "nyhc", "r", "b", "rnb",
+                  "dsbm", "uk82"}
+
+
+def _genre_key(genre):
+    """Genres compared without case or punctuation ("Hip-Hop" is "hip hop")."""
+    return re.sub(r"[\W_]+", "", genre.casefold())
+
+
+def _genre_case(genre):
+    """A lowercase MusicBrainz genre capitalized like a Discogs one; others are left as they are."""
+    if genre != genre.lower():
+        return genre
+    def word(m):
+        w = m.group(0)
+        if w in GENRE_ACRONYMS:
+            return w.upper()
+        return w if w in GENRE_SMALL_WORDS and m.start() else w[:1].upper() + w[1:]
+    return re.sub(r"[^\W_]+", word, genre)
+
+
+def year_and_genres(found):
+    """Combine lookup_all() results into {"year", "genres", "artist_genres", "source"}: the
+    earliest release year any service gives (a later one is usually a reissue's), and the genres
+    and styles of every service, in service order, without duplicates, at most GENRE_LIMIT.
+    When no service lists genres for the album, the artist's genres stand in (artist_genres True).
+    source names the services the facts came from ("MusicBrainz, Discogs")."""
+    years = [m.group(0) for _, f in found
+             if (m := re.match(YEAR_RE + r"\b", str(f.get("first_release_date") or "")))]
+
+    def merged(key):
+        genres = {}
+        for _, f in found:
+            for g in f.get(key) or []:
+                genres.setdefault(_genre_key(g), _genre_case(g))
+        return [g for k, g in genres.items() if k][:GENRE_LIMIT]
+
+    genres = merged("album_genres")
+    artist_genres = not genres
+    if artist_genres:
+        genres = merged("artist_genres")
+    return {"year": min(years) if years else None, "genres": genres,
+            "artist_genres": artist_genres and bool(genres),
+            "source": ", ".join(SERVICES[s]["name"] for s, _ in found)}
+
+
+def genres_line(info):
+    """The line under the Discord post: "Released 1991 · Grunge, Alternative Rock"; either part
+    alone if the other is missing, artist genres marked as such; "" with neither."""
+    parts = [f"Released {info['year']}"] if info.get("year") else []
+    if info.get("genres"):
+        parts.append(", ".join(info["genres"]) + (" (the artist's genres)" if info.get("artist_genres") else ""))
+    return " · ".join(parts)
+
+
+def describe_genres(artist_raw, album_raw, terms=None, order=None):
+    """describe(mode="genres"): the year and genres line from every lookup service, no Claude.
+    Same result keys as describe(); "comment" is the line (None if nothing was found, with error
+    saying why), "facts" the year_and_genres() summary, "persona" always None."""
+    searched = tuple(t.strip() for t in (terms or search_terms(artist_raw, album_raw)))
+    result = {"facts": None, "comment": None, "error": None, "persona": None, "terms": searched,
+              "mode": "genres"}
+    try:
+        found, errors = lookup_all(artist_raw, album_raw, terms, order)
+    except LookupServiceError as e:
+        return {**result, "error": str(e)}
+    if not found:
+        return {**result, "error": f"no match on {service_names(order)}"}
+    info = year_and_genres(found)
+    if errors:  # found elsewhere, but say which service couldn't be asked
+        info["failed"] = ", ".join(SERVICES[s]["name"] for s in errors)
+    line = genres_line(info)
+    return {**result, "facts": info, "comment": line or None,
+            "error": None if line else f"no year or genres on {info['source']}"}
 
 
 # --- Claude comment -------------------------------------------------------
@@ -1163,8 +1298,12 @@ def shorten_comment(text, limit=None):
 # --- Public entry points --------------------------------------------------
 
 def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, order=None,
-             personas=None, last_persona=None, persona=None):
+             personas=None, last_persona=None, persona=None, mode="comment"):
     """Look up facts and (optionally) generate a comment.
+
+    mode: "comment" (MODES; a Claude comment, as below) or "genres" (describe_genres(): the
+    release year and genres from every lookup service, no Claude, no API key needed). The result
+    says which in "mode"; with_info() adds either to the Discord message.
 
     terms: (artist, album) to search exactly as given (the user edited them); see lookup_facts().
     order: lookup service ids, best first (default DEFAULT_ORDER); see available_services().
@@ -1180,21 +1319,24 @@ def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, orde
     (write_obscure_comment(), never None) and facts stays None. If a service can't be reached
     and none found anything, there is no comment and error says why (it might be a well-known album).
     """
+    if mode == "genres":
+        return describe_genres(artist_raw, album_raw, terms, order)
     searched = tuple(t.strip() for t in (terms or search_terms(artist_raw, album_raw)))
     try:
         facts = lookup_facts(artist_raw, album_raw, terms, order)
     except LookupServiceError as e:
-        return {"facts": None, "comment": None, "error": str(e), "persona": None, "terms": searched}
+        return {"facts": None, "comment": None, "error": str(e), "persona": None, "terms": searched,
+                "mode": "comment"}
     if not use_llm:
-        return {"facts": facts, "comment": None, "persona": None, "terms": searched,
+        return {"facts": facts, "comment": None, "persona": None, "terms": searched, "mode": "comment",
                 "error": None if facts else f"no match on {service_names(order)}"}
     persona = persona if persona in PERSONAS else pick_persona(personas, last_persona)
     if facts is None:
         comment, canned = write_obscure_comment(artist_raw, album_raw, persona, api_key, terms)
-        return {"facts": None, "comment": comment, "error": None, "terms": searched,
+        return {"facts": None, "comment": comment, "error": None, "terms": searched, "mode": "comment",
                 "persona": None if canned else persona}
     comment, error = write_comment(facts, persona, api_key)
-    return {"facts": facts, "comment": comment, "error": error, "terms": searched,
+    return {"facts": facts, "comment": comment, "error": error, "terms": searched, "mode": "comment",
             "persona": persona if comment else None}
 
 
@@ -1225,6 +1367,17 @@ def with_comment(message, comment, persona=None):
     return f"{message}\n{quoted}"
 
 
+def with_info(message, result):
+    """The Discord message with a describe() result's comment or year-and-genres line added
+    underneath (unchanged without one): the line as a plain block quote, a comment through
+    with_comment()."""
+    if not (result or {}).get("comment"):
+        return message
+    if result.get("mode") == "genres":
+        return f"{message}\n> {result['comment']}"
+    return with_comment(message, result["comment"], result.get("persona"))
+
+
 def main():
     ap = argparse.ArgumentParser(description="Album lookup (MusicBrainz, Discogs) + Claude comment for an album.")
     ap.add_argument("artist", help="Artist string as it appears in the CSV")
@@ -1233,10 +1386,17 @@ def main():
     ap.add_argument("--source", action="append", choices=list(SERVICES),
                     help="Lookup service to use; repeat to rank several (default: %s)" % ", ".join(DEFAULT_ORDER))
     ap.add_argument("--persona", choices=list(PERSONAS), help="Persona to write the comment (default: random)")
+    ap.add_argument("--genres", action="store_true",
+                    help="The release year and genres from every service instead of a comment (no LLM)")
     args = ap.parse_args()
 
     global on_status
     on_status = _log
+    if args.genres:
+        result = describe(args.artist, args.album, order=args.source, mode="genres")
+        print(json.dumps(result["facts"], indent=2, ensure_ascii=False))
+        print("\n" + (result["comment"] or f"(nothing to post: {result['error']})"))
+        return
     result = describe(args.artist, args.album, use_llm=not args.facts, order=args.source,
                       persona=args.persona)
     print(json.dumps(result["facts"], indent=2, ensure_ascii=False))

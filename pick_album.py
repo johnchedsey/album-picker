@@ -38,11 +38,15 @@ ARTIST_FAVOR_WAIT = False  # favor artists whose oldest queued album has waited 
 # Both modes:
 ARTIST_SKIP_RECENT = 0      # skip artists of the last N picks in played.csv beside CSV_PATH (0 = off;
                             # only the GUI writes played.csv, so CLI picks aren't counted)
-# Add a short Claude comment, checked against a lookup service's facts, under the Discord post
-# (album_info.py). Needs ANTHROPIC_API_KEY in .env. Same as the GUI's Settings → "Add an AI comment …".
+# Add album info under the Discord post (album_info.py). Same as the GUI's Settings → "Add album info
+# to Discord posts".
 ALBUM_INFO = False
-# Lookup services for the comment, best first; the rest are fallbacks. "discogs" needs DISCOGS_TOKEN
-# in .env and is skipped without it. As in the GUI's Settings → "Look the album up on, in this order".
+# What album info: "comment" (a short Claude comment, checked against a lookup service's facts; needs
+# ANTHROPIC_API_KEY in .env) or "genres" (the release year and genres from every lookup service, no AI).
+ALBUM_INFO_MODE = "comment"
+# Lookup services, best first. For a comment the rest are fallbacks; for "genres" every one is searched
+# and their genres combined in this order. "discogs" needs DISCOGS_TOKEN in .env and is skipped without
+# it. As in the GUI's Settings → "Look the album up on".
 LOOKUP_ORDER = ("musicbrainz", "discogs")
 # Personas the comment is written by, one at random per post (album_info.PERSONAS: "critic", "fanboy",
 # "jaded", "confused", "clueless", "stoner", "dry", "boomer", "punk"). As in the GUI's Settings →
@@ -202,18 +206,19 @@ print(f"{len(data)} albums remaining in queue.")
 message = f"💿 Up Next: **{display_artist(artist)}** — *{display_album(album, artist)}*"
 if ALBUM_INFO:
     import album_info
-    from album_info import describe, with_comment
+    from album_info import describe, with_info
     print("Looking up album info...")
     album_info.on_status = lambda text: print(f"   {text}")
-    info = describe(artist, album, order=LOOKUP_ORDER, personas=PERSONAS)
+    info = describe(artist, album, order=LOOKUP_ORDER, personas=PERSONAS, mode=ALBUM_INFO_MODE)
     # Name the album as it was searched (cleaned folder names), not by its folder names.
     names = album_info.message_names(info, display_artist(artist), display_album(album, artist))
     message = "💿 Up Next: **{}** — *{}*".format(*names)
     if info["comment"]:
-        message = with_comment(message, info["comment"], info["persona"])
-        print(f"   {album_info.persona_name(info['persona']) or 'Comment'}: {info['comment']}\n")
+        message = with_info(message, info)
+        label = "Album info" if info.get("mode") == "genres" else album_info.persona_name(info["persona"]) or "Comment"
+        print(f"   {label}: {info['comment']}\n")
     else:
-        print(f"No album comment: {info['error']}")
+        print(f"No album info: {info['error']}")
 payload = json.dumps({"content": message}).encode("utf-8")
 
 for attempt in range(1, MAX_RETRIES + 1):
