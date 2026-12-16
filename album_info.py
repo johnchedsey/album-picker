@@ -195,7 +195,8 @@ def system_prompt(persona):
         "years active unless that is genuinely the point.\n\n"
         + ("Surprise the reader. The user message suggests an angle for this one: take it somewhere "
            "unexpected (a pun, a sideways comparison, a strange association) rather than writing a "
-           "review blurb. If the angle doesn't fit this album or the voice, or would mean inventing "
+           "review blurb. The angle is a direction, not wording: never reuse its phrasing or open "
+           "by naming it. If the angle doesn't fit this album or the voice, or would mean inventing "
            "facts, pick your own. " if p.get("angle", True) else "")
         + "Never close with advice on how, when or where to listen (no \"put it on loud\", "
         "\"lights off\", \"late at night\", \"front to back\", \"when you want...\"); end on the joke "
@@ -218,15 +219,30 @@ def system_prompt(persona):
 # One is picked at random for each comment, so they don't all come out in the same shape.
 COMMENT_ANGLES = (
     "Riff on the album title: take it literally, pun on it, or point out what it accidentally sounds like.",
-    "An unexpected comparison: what this record would be if it were a food, a weather, a vehicle or a piece of furniture.",
+    "An unexpected comparison: what this record would be if it were {thing}. Make the comparison "
+    "without announcing the category (no \"if this album were {thing}\").",
     "A word association that starts from the artist's name or the album title and lands somewhere surprising.",
-    "The one thing about this record that people don't expect going in.",
+    "The one surprising thing about this record, stated outright (don't set it up with what people expect).",
     "A tiny, clearly imagined scene this record would be the perfect soundtrack for.",
-    "A sly hot take, stated like settled fact.",
+    "A sly hot take about this record that most fans would argue with (just say it: no opening word or label that announces it).",
     "Where it sits in the artist's catalog, told as a sharp one-liner.",
     "Describe the sound with a single vivid, unusual image instead of genre words.",
     "Mock-serious: treat the record like a weather warning, a product recall or a museum placard.",
 )
+# What the comparison angle compares the record to: one at random, filled into its {thing}. Given a
+# short fixed list ("a food, a weather, a vehicle or a piece of furniture") the model chose furniture
+# 7 times in 8, so the category is picked here and furniture is left out.
+COMPARISON_THINGS = (
+    "a food", "a drink", "a kind of weather", "a vehicle", "a household appliance", "a sport",
+    "a public building", "a breakfast cereal", "an office supply", "a tool", "a board game",
+    "a holiday", "a smell", "a piece of clothing", "a job", "a pet", "a city", "a TV channel",
+    "a fast-food meal", "a school subject",
+)
+
+
+def pick_angle():
+    """A random suggested angle from COMMENT_ANGLES, with any {thing} filled in."""
+    return random.choice(COMMENT_ANGLES).replace("{thing}", random.choice(COMPARISON_THINGS))
 
 # Regulars in the Discord channel. Now and then a comment name-drops one of them at random (no real
 # connection to the album implied), or ends with a pretentious remark aimed at Alec. One roll per
@@ -1211,7 +1227,7 @@ def describe_genres(artist_raw, album_raw, terms=None, order=None):
 def write_comment(facts, persona, api_key=None):
     """Ask Claude for a short comment in this persona's voice, checked against `facts`.
     Returns (comment or None, error or None)."""
-    angle = ("\n\nSuggested angle: " + random.choice(COMMENT_ANGLES)
+    angle = ("\n\nSuggested angle: " + pick_angle()
              if PERSONAS[persona].get("angle", True) else "")
     return ask_claude(
         system_prompt(persona),
