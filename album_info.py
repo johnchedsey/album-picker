@@ -200,7 +200,9 @@ def system_prompt(persona):
            "facts, pick your own. " if p.get("angle", True) else "")
         + "Never close with advice on how, when or where to listen (no \"put it on loud\", "
         "\"lights off\", \"late at night\", \"front to back\", \"when you want...\"); end on the joke "
-        "or the opinion instead.\n\n"
+        "or the opinion instead. Skip stock internet phrases (\"die on that hill\", \"not taking "
+        "questions\", \"no notes\", \"hot take\", \"unpopular opinion\", \"I said what I said\"): "
+        "make the point in your own words.\n\n"
         "The facts in the user message come from a music database (MusicBrainz or Discogs) and are "
         "your guardrail, not your material. Use them to make sure you're thinking of the right "
         "artist (many bands share a name: check the country, area, active years, label, and "
