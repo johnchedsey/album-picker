@@ -260,10 +260,11 @@ def pick_angle():
 
 # Regulars in the Discord channel. Now and then a comment name-drops one of them at random (no real
 # connection to the album implied), or ends with a pretentious remark aimed at Alec. One roll per
-# comment: ALEC_REMARK_CHANCE for the remark, else NAME_DROP_CHANCE for a name-drop.
+# comment: ALEC_REMARK_CHANCE for the remark, else NAME_DROP_CHANCE for a name-drop. Both are off
+# (0): comments no longer address anyone by name. Raise them again to bring the running bits back.
 FRIENDS = ("Roger", "Alec", "Rob", "Steev", "Stretch", "Mark", "Thomas")
-NAME_DROP_CHANCE = 0.35
-ALEC_REMARK_CHANCE = 0.1
+NAME_DROP_CHANCE = 0      # was 0.35
+ALEC_REMARK_CHANCE = 0    # was 0.1
 
 
 def friend_nudge():
