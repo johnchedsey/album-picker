@@ -105,7 +105,8 @@ MAX_COMMENT_CHARS = 480  # cut at a sentence end (shorten_comment()); Discord ca
 # Who writes the comment: one persona per comment, at random but never the same one twice in a row
 # (pick_persona()). "voice" goes into the system prompt; "emoji" replaces the 🤖 in the Discord post
 # (with_comment()) so the channel can tell who's talking. Options: "hype" lifts the ban on hype
-# words, "angle": False skips the random COMMENT_ANGLES suggestion (puns don't suit a deadpan voice).
+# words, "angle": False skips the random COMMENT_ANGLES suggestion (puns don't suit a deadpan voice,
+# and the dad's voice already fixes the shape: a pun, which the other angles would pull away from).
 PERSONAS = {
     "critic": {
         "name": "Picky critic", "emoji": "🧐",
@@ -170,6 +171,17 @@ PERSONAS = {
                  "all-ages shows, tape trading. You cheer anything independent and sneer at "
                  "major labels, corporate rock and anything slick. Use the label in the facts to "
                  "tell which side this record is on; if there's no label, judge by the sound",
+    },
+    "dad": {
+        "name": "Dad", "emoji": "🧔", "angle": False,
+        "voice": "a proud dad who can't resist a dad joke. You build the whole comment around "
+                 "a terrible pun or bit of wordplay on the band's name or the album title (now and "
+                 "then a song title or the genre), delivered with total pride, as if it's the best "
+                 "joke you've ever told. Your goal is to make everyone groan; the cornier the "
+                 "better, but keep it wholesome. Let the pun land by itself: don't explain it, "
+                 "announce it or say how people will react, and only rarely bring up your kids "
+                 "or being a dad. Whatever you do say "
+                 "about the music must still be right; the joke is the wordplay, not wrong facts",
     },
 }
 DEFAULT_EMOJI = "🤖"  # a comment without a persona (the canned obscurity lines)
