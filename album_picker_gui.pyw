@@ -244,6 +244,14 @@ def set_history_length(path: Path, row: list[str], length: str) -> None:
     write_history(path, rows)
 
 
+def logged_length(path: Path, artist: str, album: str) -> str:
+    """The Length played.csv last logged for this album ("hh:mm:ss"), or "" if none."""
+    for row in reversed(read_rows(path)):
+        if row[:2] == [artist, album] and len(row) > 5 and row[5]:
+            return row[5]
+    return ""
+
+
 def set_history_starred(path: Path, row: list[str], starred: bool) -> bool:
     """Star or unstar a logged pick. False if its line is no longer in played.csv."""
     rows = read_rows(path)
@@ -465,13 +473,15 @@ def display_album(name: str, artist: str = "") -> str:
     return name
 
 
-def discord_message(artist: str, album: str, info: dict | None = None) -> str:
+def discord_message(artist: str, album: str, info: dict | None = None, length: str = "") -> str:
     """The Discord post for this album folder. With an album_info.describe() result (info), its
-    searched names (cleaned, or as edited in LookupDialog) replace the folder names."""
+    searched names (cleaned, or as edited in LookupDialog) replace the folder names. length
+    ("17:26", "1:02:03") goes in brackets after the album name."""
     names = (display_artist(artist), display_album(album, artist))
     if info:
         names = album_info.message_names(info, *names)
-    return "💿 Up Next: **{}** — *{}*".format(*names)
+    message = "💿 Up Next: **{}** — *{}*".format(*names)
+    return f"{message} ({length})" if length else message
 
 
 def time_since(date_str: str) -> str:
@@ -1411,6 +1421,9 @@ class App:
         self.added_var = tk.StringVar(value="")
         self.length_var = tk.StringVar(value="")
         self.length_request = 0
+        # (artist, album) -> "17:26" for albums totalled this session, for the genres post: the
+        # folder may be moved out of the library between the pick and the post.
+        self.known_lengths: dict[tuple[str, str], str] = {}
         # Cover art, flush right, with its pixel dimensions below; empty (zero-size) when the album has none.
         cover_box = ttk.Frame(card)
         cover_box.pack(side="right", anchor="ne", padx=(px(12), 0))
@@ -2073,6 +2086,8 @@ class App:
         what = "an album comment" if mode == "comment" else "album info"
         if skip:
             return discord_message(artist, album), f" (posted without {what})"
+        # The year-and-genres post also gives the album's length, totalled from its files.
+        length = self.album_length_text(artist, album) if mode == "genres" else ""
         cached = self.cached_album_info(artist, album)
         if cached is None:
             self.root.after(0, self.set_status, "Looking up album info...")
@@ -2091,7 +2106,7 @@ class App:
             if result["comment"]:
                 self.album_info_cache[(artist, album)] = result
             cached = result
-        message = discord_message(artist, album, cached)
+        message = discord_message(artist, album, cached, length)
         if cached["comment"]:
             persona = cached.get("persona")
             facts = cached["facts"] or {}
@@ -2103,6 +2118,27 @@ class App:
             note = f" ({', '.join(notes)})" if notes else ""
             return with_info(message, cached), note
         return message, f" (no {'album comment' if mode == 'comment' else 'album info'}: {cached['error']})"
+
+    def album_length_text(self, artist: str, album: str) -> str:
+        """Off the UI thread: the album's total length ("17:26"), or "" if unknown. Uses the length
+        already totalled for the Up next card or logged in played.csv before reading the files,
+        since the folder may have been moved out of the library since the pick."""
+        known = self.known_lengths.get((artist, album))
+        if known:
+            return known
+        try:
+            logged = logged_length(self.history_path, artist, album)
+        except (OSError, csv.Error):
+            logged = ""
+        if logged:
+            return short_length(logged)
+        if not self.config["library_dir"]:
+            return ""
+        try:
+            seconds, tracks, _ = album_length(Path(self.config["library_dir"]) / artist / album)
+        except OSError:
+            return ""
+        return format_length(seconds) if tracks else ""
 
     def cached_album_info(self, artist: str, album: str) -> dict | None:
         """The saved describe() result for this album, if it was made in the current album info
@@ -2164,6 +2200,7 @@ class App:
         def worker():
             seconds, tracks, failed = album_length(album_dir)
             if tracks:
+                self.known_lengths[(artist, album)] = format_length(seconds)
                 text = f"Length: {format_length(seconds)}  •  {tracks} track{'s' if tracks != 1 else ''}"
                 if failed:
                     text += f" ({failed} unreadable)"
