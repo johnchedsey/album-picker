@@ -576,6 +576,7 @@ def clean_album(raw, artist_candidates):
     "1993-04-08 - Robot World - New Zealand - Flying Nun Records - FNCD259" -> ("Robot World", "1993")
     "Kaarne [FIN] - [2022] Rubicon"                     -> ("Rubicon", "2022")
     "Abramelin - [Album] - 1995 - FLAC"                 -> ("Abramelin", "1995")  (self-titled)
+    "Fury Written, The"                                 -> ("The Fury Written", None)
     """
     s = raw.replace("_", " ").strip()
     year = None
@@ -678,6 +679,11 @@ def clean_album(raw, artist_candidates):
             break
 
     s = _unwrap(re.sub(r"\s+", " ", s).strip(" -_.,;"))
+    # A library-style trailing article, like the artist folders' "Name, the":
+    # "Fury Written, The" -> "The Fury Written".
+    m = re.fullmatch(r"(.+?),\s*(the|an?)", s, re.I)
+    if m and _has_real_text(m.group(1)):
+        s = f"{m.group(2).capitalize()} {m.group(1)}"
     return s, year or group_year
 
 
