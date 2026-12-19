@@ -1193,7 +1193,9 @@ def year_and_genres(found):
     earliest release year any service gives (a later one is usually a reissue's), and the genres
     and styles of every service, in service order, without duplicates, at most GENRE_LIMIT.
     When no service lists genres for the album, the artist's genres stand in (artist_genres True).
-    source names the services the facts came from ("MusicBrainz, Discogs")."""
+    source names the services the facts came from ("MusicBrainz, Discogs"). The artist's
+    artist_country, artist_area and artist_disambiguation (MusicBrainz only) are added when a
+    service gives them, from the first that does."""
     years = [m.group(0) for _, f in found
              if (m := re.match(YEAR_RE + r"\b", str(f.get("first_release_date") or "")))]
 
@@ -1208,18 +1210,36 @@ def year_and_genres(found):
     artist_genres = not genres
     if artist_genres:
         genres = merged("artist_genres")
-    return {"year": min(years) if years else None, "genres": genres,
+    info = {"year": min(years) if years else None, "genres": genres,
             "artist_genres": artist_genres and bool(genres),
             "source": ", ".join(SERVICES[s]["name"] for s, _ in found)}
+    for key in ("artist_country", "artist_area", "artist_disambiguation"):
+        value = next((f[key] for _, f in found if f.get(key)), None)
+        if value:
+            info[key] = value
+    return info
+
+
+def _from_place(place):
+    """ "From Norway", "From Seattle", but "From the United States", "From the Netherlands"."""
+    the = (place.startswith(("United ", "Republic ")) or place.endswith((" Republic", " Islands"))
+           or place in ("Netherlands", "Philippines", "Bahamas", "Gambia", "Maldives"))
+    return f"From {'the ' if the else ''}{place}"
 
 
 def genres_line(info):
-    """The line under the Discord post: "Released 1991 · Grunge, Alternative Rock"; either part
-    alone if the other is missing, artist genres marked as such; "" with neither."""
+    """The lines under the Discord post: "Released 1991 · Grunge, Alternative Rock"; either part
+    alone if the other is missing, artist genres marked as such. Then, on a second line, where the
+    artist is from and MusicBrainz's note on them: "From the United States · 1980s–1990s US grunge
+    band" (the area, which is usually the country written out, or the country code without one).
+    "" with none of it."""
     parts = [f"Released {info['year']}"] if info.get("year") else []
     if info.get("genres"):
         parts.append(", ".join(info["genres"]) + (" (the artist's genres)" if info.get("artist_genres") else ""))
-    return " · ".join(parts)
+    place = info.get("artist_area") or info.get("artist_country")
+    artist = ([_from_place(place)] if place else []) + (
+        [info["artist_disambiguation"]] if info.get("artist_disambiguation") else [])
+    return "\n".join(line for line in (" · ".join(parts), " · ".join(artist)) if line)
 
 
 def describe_genres(artist_raw, album_raw, terms=None, order=None):
@@ -1240,7 +1260,7 @@ def describe_genres(artist_raw, album_raw, terms=None, order=None):
         info["failed"] = ", ".join(SERVICES[s]["name"] for s in errors)
     line = genres_line(info)
     return {**result, "facts": info, "comment": line or None,
-            "error": None if line else f"no year or genres on {info['source']}"}
+            "error": None if line else f"no year, genres or artist details on {info['source']}"}
 
 
 # --- Claude comment -------------------------------------------------------
@@ -1406,12 +1426,12 @@ def with_comment(message, comment, persona=None):
 
 def with_info(message, result):
     """The Discord message with a describe() result's comment or year-and-genres line added
-    underneath (unchanged without one): the line as a plain block quote, a comment through
+    underneath (unchanged without one): the lines as a plain block quote, a comment through
     with_comment()."""
     if not (result or {}).get("comment"):
         return message
     if result.get("mode") == "genres":
-        return f"{message}\n> {result['comment']}"
+        return message + "".join(f"\n> {line}" for line in result["comment"].splitlines())
     return with_comment(message, result["comment"], result.get("persona"))
 
 
