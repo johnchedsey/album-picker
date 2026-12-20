@@ -13,6 +13,14 @@ from pathlib import Path
 # Also matched one level up, as <start_path>/<Artist>, when start_path itself is e.g. .../Incoming.
 EXCLUDED_ALBUMS = {("incoming", "complete"), ("incoming", "downloading")}
 
+
+def created_time(st) -> float:
+    """A folder's creation time: st_birthtime where the OS has one (Windows from Python 3.12,
+    macOS). st_ctime is the creation time on older Windows Pythons, deprecated as such from
+    3.12, and the last metadata change on Linux. Duplicated in album_picker_gui.pyw — keep in sync."""
+    return getattr(st, "st_birthtime", None) or st.st_ctime
+
+
 def scan_directories(start_path: Path, output_file: Path) -> None:
     print(f"Scanning directory: {start_path}")
     print(f"Output file: {output_file}")
@@ -49,7 +57,7 @@ def scan_directories(start_path: Path, output_file: Path) -> None:
                 print(f"  Excluded: {second_dir.name}")
                 continue
             print(f"  Found: {second_dir.name}")
-            created = datetime.fromtimestamp(second_dir.stat().st_ctime)
+            created = datetime.fromtimestamp(created_time(second_dir.stat()))
             results.append({
                 "First_Level_Directory": first_dir.name,
                 "Second_Level_Directory": second_dir.name,

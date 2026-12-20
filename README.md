@@ -18,7 +18,7 @@ The queue only ever holds albums you haven't heard yet. Picks are also logged to
 
 ## Requirements
 
-- Python 3 (standard library only; nothing to `pip install`)
+- Python 3.10 or later (standard library only; nothing to `pip install`)
 - Windows for the GUI and the `.exe`. The command-line scripts run anywhere Python does.
 - A Discord webhook URL, if you want picks posted to Discord (optional)
 - An Anthropic API key, if you want a short AI comment about each album added to the Discord post (optional)
@@ -69,7 +69,7 @@ python pick_album.py
 
 To try the album comment on its own: `python album_info.py "Chesterfield Kings, the" "2024 - We're Still All The Same"` (add `--facts` to skip the Claude call). Set `ALBUM_INFO = True` in `pick_album.py` to add it to the script's Discord posts.
 
-`pick_album.py` reads `albums.csv` from the current directory. It doesn't write to `played.csv`, so albums picked this way can be offered again the next time the GUI refreshes.
+`pick_album.py` reads `albums.csv` from the current directory. It removes the pick from the queue only once the Discord post has gone out: if the post fails, the album stays queued and the script exits with code 1. It doesn't write to `played.csv`, so albums picked this way can be offered again the next time the GUI refreshes.
 
 ## Building the .exe
 

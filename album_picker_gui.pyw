@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import traceback
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -108,7 +109,7 @@ def load_config() -> dict:
     if CONFIG_PATH.exists():
         try:
             saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):  # ValueError: not JSON, or not UTF-8
             pass
     if "artist_favour_wait" in saved:  # renamed from the British spelling
         saved.setdefault("artist_favor_wait", saved.pop("artist_favour_wait"))
@@ -117,11 +118,13 @@ def load_config() -> dict:
     legacy_url = saved.get("webhook_url", "")
     if legacy_url and not get_env(WEBHOOK_KEY):
         set_env(WEBHOOK_KEY, legacy_url)
-    if "webhook_url" in saved:
-        save_config(config)
+    # Read every secret from .env before saving: save_config() writes them back to .env, so
+    # saving first would blank the keys and overwrite a newer webhook with the legacy one.
     config["webhook_url"] = get_env(WEBHOOK_KEY) or legacy_url
     config["anthropic_api_key"] = get_env(ANTHROPIC_KEY)
     config["discogs_token"] = get_env(DISCOGS_KEY)
+    if "webhook_url" in saved:
+        save_config(config)  # drops webhook_url from the JSON
     # Every known service once, in the saved order, new ones (added in a later version) last.
     order = [s for s in config.get("lookup_order") or [] if s in album_info.SERVICES]
     config["lookup_order"] = list(dict.fromkeys(order + list(album_info.DEFAULT_ORDER)))
@@ -177,13 +180,27 @@ def show_in_folder(path: Path) -> None:
         os.startfile(path.parent)
 
 
+def read_csv(path: Path) -> list[list[str]]:
+    """All non-blank rows of a CSV file, header included. A file that isn't UTF-8 (e.g. re-saved
+    by a spreadsheet in the Windows code page) raises csv.Error, so callers' handlers catch it."""
+    try:
+        with path.open(newline="", encoding="utf-8-sig") as f:
+            return [r for r in csv.reader(f) if r]
+    except UnicodeDecodeError as e:
+        raise csv.Error(f"{path.name} is not UTF-8 text (byte {e.start}); "
+                        "save it as “CSV UTF-8” and try again") from e
+
+
 def read_rows(path: Path) -> list[list[str]]:
     """Return data rows (header skipped) as lists, or [] if the file is missing."""
     if not path.exists():
         return []
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        rows = [r for r in csv.reader(f) if r]
-    return rows[1:]
+    return read_csv(path)[1:]
+
+
+def read_queue(path: Path) -> list[list[str]]:
+    """The queue's rows, leaving out any (hand-edited) row without artist, album and date."""
+    return [r for r in read_rows(path) if len(r) >= 3]
 
 
 def write_queue(path: Path, rows: list[list[str]]) -> None:
@@ -210,8 +227,7 @@ def append_history(path: Path, rows: list[list[str]]) -> None:
 
 def upgrade_history_header(path: Path) -> None:
     """Rewrite an older played.csv (no Length/Starred column) with the current header; old rows keep their fields."""
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        header = next(csv.reader(f), None)
+    header = next(iter(read_csv(path)), None)
     if header is not None and len(header) < len(HISTORY_HEADER):
         write_history(path, read_rows(path))
 
@@ -303,6 +319,13 @@ def check_cancel(cancel: threading.Event | None) -> None:
         raise ScanCancelled
 
 
+def created_time(st) -> float:
+    """A folder's creation time: st_birthtime where the OS has one (Windows from Python 3.12,
+    macOS). st_ctime is the creation time on older Windows Pythons, deprecated as such from
+    3.12, and the last metadata change on Linux. Duplicated in albumfinder.py — keep in sync."""
+    return getattr(st, "st_birthtime", None) or st.st_ctime
+
+
 def scan_library(root: Path, cancel: threading.Event | None = None) -> tuple[list[list[str]], set[str]]:
     """Return (albums found, names of artist folders that couldn't be read)."""
     results = []
@@ -320,7 +343,7 @@ def scan_library(root: Path, cancel: threading.Event | None = None) -> tuple[lis
         for album in albums:
             if (artist.name.lower(), album.name.lower()) in EXCLUDED_ALBUMS:
                 continue
-            created = datetime.fromtimestamp(album.stat().st_ctime)
+            created = datetime.fromtimestamp(created_time(album.stat()))
             results.append([artist.name, album.name, created.strftime(DATE_FMT)])
     return results, unreadable
 
@@ -480,8 +503,14 @@ def discord_message(artist: str, album: str, info: dict | None = None, length: s
     names = (display_artist(artist), display_album(album, artist))
     if info:
         names = album_info.message_names(info, *names)
-    message = "💿 Up Next: **{}** — *{}*".format(*names)
+    message = "💿 Up Next: **{}** — *{}*".format(*map(discord_escape, names))
     return f"{message} ({length})" if length else message
+
+
+def discord_escape(text: str) -> str:
+    """Backslash Discord's Markdown characters, so "M*A*S*H" can't break the bold or italics.
+    Duplicated in pick_album.py — keep in sync."""
+    return re.sub(r"([\\*_~`|])", r"\\\1", text)
 
 
 def time_since(date_str: str) -> str:
@@ -510,7 +539,8 @@ def time_since(date_str: str) -> str:
 
 def post_to_discord(webhook_url: str, message: str) -> tuple[bool, str]:
     """Post a message, retrying on HTTP 429. Returns (success, status string)."""
-    payload = json.dumps({"content": message}).encode("utf-8")
+    # Ping no one, whatever a folder name, comment or database text says ("@everyone", "<@123>").
+    payload = json.dumps({"content": message, "allowed_mentions": {"parse": []}}).encode("utf-8")
     for _ in range(MAX_RETRIES):
         req = urllib.request.Request(
             webhook_url,
@@ -1606,7 +1636,7 @@ class App:
 
     def refresh(self) -> None:
         try:
-            queue = read_rows(self.csv_path)
+            queue = read_queue(self.csv_path)
             history = read_rows(self.history_path)
         except (OSError, csv.Error) as e:
             self.queue_var.set(f"Could not read queue: {e}")
@@ -1695,10 +1725,11 @@ class App:
         """Post the selected Recent picks row to Discord (e.g. one that was never posted)."""
         selection = self.tree.selection()
         url = self.config["webhook_url"]
-        if not selection or not url:
+        row = self.recent_rows.get(selection[0]) if selection else None
+        if not row or not url:
             return
-        # str(): Tk hands back number-like values (e.g. an album called "1999") as ints
-        _picked, artist, album = map(str, self.tree.item(selection[0], "values")[:3])
+        # From played.csv, not the tree's values: Tk turns number-like text into ints ("007" -> 7).
+        artist, album = row[:2]
         name = f"{display_artist(artist)} — {album}"
         # The lookup dialog has its own Cancel, so it stands in for the yes/no question.
         if not self.lookup_needs_confirm(artist, album) and \
@@ -1787,7 +1818,7 @@ class App:
     def read_queue_for_pick(self, title: str) -> list[list[str]] | None:
         """The queue rows, or None (after telling the user) if it can't be read or is empty."""
         try:
-            queue = read_rows(self.csv_path)
+            queue = read_queue(self.csv_path)
         except (OSError, csv.Error) as e:
             messagebox.showerror(title, f"Could not read {self.csv_path}:\n{e}")
             return None
@@ -1803,7 +1834,7 @@ class App:
             return
         key = album_key(dlg.result)
         try:
-            queue = read_rows(self.csv_path)  # re-read in case it changed while the dialog was open
+            queue = read_queue(self.csv_path)  # re-read in case it changed while the dialog was open
         except (OSError, csv.Error) as e:
             messagebox.showerror(title, f"Could not read {self.csv_path}:\n{e}")
             return
@@ -1868,11 +1899,23 @@ class App:
         artist, album, created = row[:3]
         # Length is filled in by show_length() once the tracks are totalled (off the UI thread).
         logged = [artist, album, created, datetime.now().strftime(DATE_FMT), "played", ""]
+        # Log first: if played.csv is locked (open in Excel, say), the queue is left as it was,
+        # rather than the album leaving the queue without being logged.
+        try:
+            append_history(self.history_path, [logged])
+        except (OSError, csv.Error) as e:
+            messagebox.showerror("Pick", f"Could not log the pick to {self.history_path}:\n{e}\n\n"
+                                         "The queue was not changed.")
+            return
         try:
             write_queue(self.csv_path, queue)
-            append_history(self.history_path, [logged])
         except OSError as e:
-            messagebox.showerror("Pick", f"Could not update the queue:\n{e}")
+            try:
+                remove_history_row(self.history_path, logged)
+                note = "The queue was not changed."
+            except (OSError, csv.Error):
+                note = f"The pick is still logged in {self.history_path.name}: remove its line by hand."
+            messagebox.showerror("Pick", f"Could not update the queue {self.csv_path}:\n{e}\n\n{note}")
             return
         # Undo puts the previous pick back on the card, so an unposted one can still be posted.
         previous = (self.shown, self.posted, self.post_failed) if self.shown else None
@@ -1930,7 +1973,7 @@ class App:
         if not messagebox.askyesno("Undo pick", f"Put {name} back in the queue?"):
             return
         try:
-            queue = read_rows(self.csv_path)  # re-read in case it changed since the pick
+            queue = read_queue(self.csv_path)  # re-read in case it changed since the pick
             if album_key(row) not in {album_key(r) for r in queue}:
                 queue.insert(min(index, len(queue)), row)
                 write_queue(self.csv_path, queue)
@@ -2292,7 +2335,7 @@ class App:
 
     def finish_update(self, found: list[list[str]], unreadable: set[str]) -> None:
         try:
-            queue = read_rows(self.csv_path)
+            queue = read_queue(self.csv_path)
             history = read_rows(self.history_path)
         except (OSError, csv.Error) as e:
             messagebox.showerror("Update", f"Could not read queue/history:\n{e}")
@@ -2316,12 +2359,13 @@ class App:
         now = datetime.now().strftime(DATE_FMT)
         remove_keys = {album_key(r) for r in to_remove}
         try:
-            if to_add or to_remove:
-                queue = read_rows(self.csv_path)  # re-read in case it changed while the dialog was open
-                queue = [r for r in queue if album_key(r) not in remove_keys] + to_add
-                write_queue(self.csv_path, queue)
+            # Log the skipped albums first, so a locked played.csv leaves the queue untouched too.
             if to_skip:
                 append_history(self.history_path, [[a, b, c, now, "skipped"] for a, b, c in to_skip])
+            if to_add or to_remove:
+                queue = read_queue(self.csv_path)  # re-read in case it changed while the dialog was open
+                queue = [r for r in queue if album_key(r) not in remove_keys] + to_add
+                write_queue(self.csv_path, queue)
         except (OSError, csv.Error) as e:
             messagebox.showerror("Update", f"Could not update the queue:\n{e}")
             return
@@ -2341,7 +2385,7 @@ class App:
         ):
             return
         try:
-            self.rebuild_old_count = len(read_rows(self.csv_path))
+            self.rebuild_old_count = len(read_queue(self.csv_path))
         except (OSError, csv.Error):
             self.rebuild_old_count = None
         self.scan_in_background("Rebuild queue", self.finish_rebuild)
@@ -2406,8 +2450,21 @@ def main() -> None:
     except tk.TclError:
         pass
     apply_style(root)
-    App(root)
+    # pythonw and the exe have no console, so an unexpected error would otherwise vanish.
+    root.report_callback_exception = lambda *exc: show_unexpected_error(*exc)
+    try:
+        App(root)
+    except Exception:
+        show_unexpected_error(*sys.exc_info())
+        root.destroy()
+        return
     root.mainloop()
+
+
+def show_unexpected_error(exc_type, exc, tb) -> None:
+    """Show an error nothing else caught, with the end of its traceback for reporting."""
+    lines = "".join(traceback.format_exception(exc_type, exc, tb)).rstrip().splitlines()
+    messagebox.showerror("Album Picker: unexpected error", "\n".join(lines[-12:]))  # ends "Type: message"
 
 
 if __name__ == "__main__":

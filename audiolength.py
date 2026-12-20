@@ -122,6 +122,37 @@ def _mp4_length(f, size: int) -> float:
     raise ValueError("no mvhd atom found")
 
 
+
+_AAC_RATES = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+
+
+def _aac_length(f, size: int) -> float:
+    """An .aac file: an MP4 container, or (usually) a raw ADTS stream, whose length is its frame
+    count: every frame header gives its size, and each frame holds 1024 samples per raw block."""
+    try:
+        return _mp4_length(f, size)
+    except (ValueError, struct.error):
+        pass
+    pos = _skip_id3v2(f)
+    samples, rate = 0, None
+    while pos + 7 <= size:
+        f.seek(pos)
+        h = f.read(7)
+        if len(h) < 7 or h[0] != 0xFF or h[1] & 0xF6 != 0xF0:
+            break  # not a frame header: the end of the audio (e.g. an ID3v1 tag)
+        rate_index = h[2] >> 2 & 0xF
+        if rate_index >= len(_AAC_RATES):
+            raise ValueError("bad ADTS sample rate")
+        rate = rate or _AAC_RATES[rate_index]
+        frame_length = (h[3] & 0x3) << 11 | h[4] << 3 | h[5] >> 5
+        if frame_length < 7:
+            raise ValueError("bad ADTS frame length")
+        samples += 1024 * ((h[6] & 0x3) + 1)
+        pos += frame_length
+    if not rate:
+        raise ValueError("not an ADTS AAC stream")
+    return samples / rate
+
 # --- WAV / AIFF ---
 
 def _wav_length(f, size: int) -> float:
@@ -252,7 +283,7 @@ def _wv_length(f, size: int) -> float:
 
 _READERS = {
     ".mp3": _mp3_length, ".flac": _flac_length,
-    ".m4a": _mp4_length, ".m4b": _mp4_length, ".mp4": _mp4_length, ".aac": _mp4_length,
+    ".m4a": _mp4_length, ".m4b": _mp4_length, ".mp4": _mp4_length, ".aac": _aac_length,
     ".alac": _mp4_length, ".wav": _wav_length, ".aif": _aiff_length, ".aiff": _aiff_length,
     ".aifc": _aiff_length, ".ogg": _ogg_length, ".oga": _ogg_length, ".opus": _ogg_length,
     ".wma": _wma_length, ".ape": _ape_length, ".wv": _wv_length,

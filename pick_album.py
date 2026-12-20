@@ -64,11 +64,15 @@ if not os.path.exists(CSV_PATH):
     print(f"Error: {CSV_PATH} not found.")
     sys.exit(1)
 
-with open(CSV_PATH, newline='', encoding='utf-8-sig') as f:
-    rows = list(csv.reader(f))
+try:
+    with open(CSV_PATH, newline='', encoding='utf-8-sig') as f:
+        rows = [r for r in csv.reader(f) if r]
+except UnicodeDecodeError:
+    print(f"Error: {CSV_PATH} is not UTF-8 text. Save it as \"CSV UTF-8\" and try again.")
+    sys.exit(1)
 
-header = rows[0]
-data = rows[1:]
+header = rows[0] if rows else ["First_Level_Directory", "Second_Level_Directory", "Created_Date"]
+data = [r for r in rows[1:] if len(r) >= 3]  # leave out hand-edited rows without artist, album and date
 
 if not data:
     print("No albums left!")
@@ -141,7 +145,7 @@ if PICK_MODE in ("artist", "artist_newest"):
 else:
     idx = random_album(data, skip)
 picked = data.pop(idx)
-artist, album, date = picked
+artist, album, date = picked[:3]
 
 # --- Display name ("Barbarians of California, the" -> "The Barbarians of California") ---
 def display_artist(name):
@@ -163,6 +167,12 @@ def display_album(name, artist=None):
             if m and m.group(1).strip():
                 return m.group(1).strip()
     return name
+
+
+def discord_escape(text):
+    """Backslash Discord's Markdown characters, so "M*A*S*H" can't break the bold or italics.
+    Duplicated in album_picker_gui.pyw — keep in sync."""
+    return re.sub(r"([\\*_~`|])", r"\\\1", text)
 
 
 # --- Calculate time since added ---
@@ -190,21 +200,31 @@ def time_since(date_str):
         parts.append(f"{days} day{'s' if days != 1 else ''}")
     return ", ".join(parts)
 
-elapsed = time_since(date)
+try:
+    elapsed = f"{date} ({time_since(date)} ago)"
+except ValueError:
+    elapsed = date  # not in DATE_FMT (hand-edited)
 
 print(f"\n💿 Selected: {display_artist(artist)} — {album}")
-print(f"   Added: {date} ({elapsed} ago)\n")
+print(f"   Added: {elapsed}\n")
 
-# --- Write updated CSV back ---
-with open(CSV_PATH, 'w', newline='', encoding='utf-8') as f:
-    writer = csv.writer(f, quoting=csv.QUOTE_ALL)
-    writer.writerow(header)
-    writer.writerows(data)
 
-print(f"{len(data)} albums remaining in queue.")
+def save_queue():
+    """Write the queue without the pick. A temp file first, so a crash can't leave half a queue."""
+    tmp = CSV_PATH + ".tmp"
+    with open(tmp, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.writer(f, quoting=csv.QUOTE_ALL)
+        writer.writerow(header)
+        writer.writerows(data)
+    os.replace(tmp, CSV_PATH)
+    print(f"{len(data)} albums remaining in queue.")
+
 
 # --- Post to Discord (with retry on 429) ---
-message = f"💿 Up Next: **{display_artist(artist)}** — *{display_album(album, artist)}*"
+# The queue is saved only once the post went out: if it fails, the album stays queued (and the
+# exit code is 1), so a scheduled run that hits a Discord or network outage loses nothing.
+message = "💿 Up Next: **{}** — *{}*".format(discord_escape(display_artist(artist)),
+                                              discord_escape(display_album(album, artist)))
 if ALBUM_INFO:
     import album_info
     from album_info import describe, with_info
@@ -213,15 +233,17 @@ if ALBUM_INFO:
     info = describe(artist, album, order=LOOKUP_ORDER, personas=PERSONAS, mode=ALBUM_INFO_MODE)
     # Name the album as it was searched (cleaned folder names), not by its folder names.
     names = album_info.message_names(info, display_artist(artist), display_album(album, artist))
-    message = "💿 Up Next: **{}** — *{}*".format(*names)
+    message = "💿 Up Next: **{}** — *{}*".format(*map(discord_escape, names))
     if info["comment"]:
         message = with_info(message, info)
         label = "Album info" if info.get("mode") == "genres" else album_info.persona_name(info["persona"]) or "Comment"
         print(f"   {label}: {info['comment']}\n")
     else:
         print(f"No album info: {info['error']}")
-payload = json.dumps({"content": message}).encode("utf-8")
+# Ping no one, whatever a folder name, comment or database text says ("@everyone", "<@123>").
+payload = json.dumps({"content": message, "allowed_mentions": {"parse": []}}).encode("utf-8")
 
+posted = False
 for attempt in range(1, MAX_RETRIES + 1):
     req = urllib.request.Request(
         WEBHOOK_URL,
@@ -233,8 +255,9 @@ for attempt in range(1, MAX_RETRIES + 1):
         method="POST"
     )
     try:
-        with urllib.request.urlopen(req) as res:
+        with urllib.request.urlopen(req, timeout=15) as res:
             print(f"Posted to Discord (status {res.status})")
+            posted = True
             break
     except urllib.error.HTTPError as e:
         if e.code == 429:
@@ -253,3 +276,8 @@ for attempt in range(1, MAX_RETRIES + 1):
         break
 else:
     print("Failed to post to Discord after maximum retries.")
+
+if not posted:
+    print(f"{display_artist(artist)} — {album} was left in the queue.")
+    sys.exit(1)
+save_queue()

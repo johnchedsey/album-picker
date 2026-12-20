@@ -472,8 +472,10 @@ def _strip_trailing_format(s):
         lone_number = (len(tokens) == 1 and tokens[0].isdigit() and not _is_format_token(tokens[0])
                        and not (i < len(words) and words[i].lower() in {"vinyl", "lp", "ep", "inch"}))
         if not tokens or lone_number or re.search(r"[\[\]\(\)\{\}]", words[i - 1]) \
-                or not all(_is_noise_token(t) for t in tokens):
-            break  # "Rarities 1 FLAC" keeps its "1"; "WEB 24-44 FLAC", "320" and "12 Vinyl" go
+                or not all(_is_noise_token(t) for t in tokens) \
+                or (tokens == ["web"] and words[i - 1] != "WEB" and i == len(words)):
+            break  # "Rarities 1 FLAC" keeps its "1"; "WEB 24-44 FLAC", "320" and "12 Vinyl" go;
+            # a "Web" that ends the name is a title's ("No Love Deep Web"), not "... Web Flac"
         i -= 1
     tail = [t for w in words[i:] for t in _tokens(w)]
     return " ".join(words[:i]) if any(_is_format_token(t) for t in tail) else s
@@ -644,7 +646,9 @@ def clean_album(raw, artist_candidates):
             keep_year(m.group(1))
             s = s[:m.start()]
         s = _strip_trailing_format(s)
-        s = strip_if_left(r"[\s\-.]+(flac|mp3|web|cd|(?:(?:mini|split)[\s-]*)?lp)\s*$", s, re.I)
+        # "web" only as "WEB" or after a dash or dot: "No Love Deep Web" is a title.
+        s = strip_if_left(r"(?:[\s\-.]+(?:flac|mp3|cd|(?:(?:mini|split)[\s-]*)?lp)|[\s\-.]+(?-i:WEB)"
+                          r"|\s*[\-.]\s*web)\s*$", s, re.I)
         s = strip_if_left(r"\s+\d{1,2}\s*(?:''|\"|”|″|-?inch|in)\s*$", s, re.I)
         # Release type after a dash: "Arctic Moon - Album", "Walk Away - EP".
         s = strip_if_left(r"\s+[-–—]\s*(?:album|ep|lp|single)\s*$", s, re.I)
@@ -772,11 +776,29 @@ def find_release_group(artist_candidates, title, exact=False):
     return None
 
 
+def _artist_key(name):
+    """An artist name for comparing: accents, punctuation and spaces dropped ("H.D.Q." is "HDQ"),
+    no "and" ("&"), no leading "The"."""
+    name = "".join(c for c in unicodedata.normalize("NFKD", name or "") if not unicodedata.combining(c))
+    words = [t for t in _tokens(name) if t != "and"]
+    return "".join(words[1:] if words[:1] == ["the"] and len(words) > 1 else words)
+
+
+def _mb_artist_ok(a, artist_candidates):
+    """Whether a MusicBrainz artist hit is named like one of the candidates (by its name, sort
+    name or an alias). The search scores its best hit 100 even when no artist has the name, so
+    without this "None" found Sixpence None the Richer and "Heartbreakers" Tom Petty's band."""
+    wanted = {_artist_key(c) for c in artist_candidates} - {""}
+    names = [a.get("name"), a.get("sort-name")]
+    names += [n for al in a.get("aliases") or [] for n in (al.get("name"), al.get("sort-name"))]
+    return any(n and _artist_key(n) in wanted for n in names)
+
+
 def find_artist(artist_candidates):
     for artist in artist_candidates:
         data = mb_get("artist", {"query": f'artist:"{_lucene_escape(artist)}"', "limit": 3})
         for a in (data or {}).get("artists", []):
-            if a.get("score", 0) >= MB_MIN_SCORE:
+            if a.get("score", 0) >= MB_MIN_SCORE and _mb_artist_ok(a, artist_candidates):
                 return a
     return None
 
