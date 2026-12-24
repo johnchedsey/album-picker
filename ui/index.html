@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+<title>Album Picker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 1.8"/></symbol>
+  <symbol id="i-queue" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.5"/><path d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M20 4 10.5 13.5M20 4l-6 16-3.5-6.5L4 10z"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4.5 9.5 9 5M5 9.5h9a5 5 0 0 1 0 10h-3"/></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><path d="M5 11a7 7 0 0 1 12-4l2 2M19 4.5V9h-4.5M19 13a7 7 0 0 1-12 4l-2-2M5 19.5V15h4.5"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 4 2.5 5.1 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8z"/></symbol>
+</svg>
+
+<nav aria-label="Pages">
+  <button class="page" data-page="next" aria-current="page"><svg aria-hidden="true"><use href="#i-disc"/></svg>Up next</button>
+  <button class="page" data-page="history"><svg aria-hidden="true"><use href="#i-history"/></svg>History</button>
+  <button class="page" data-page="queue"><svg aria-hidden="true"><use href="#i-queue"/></svg>Queue</button>
+  <button class="page" data-page="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
+  <div class="side-foot"><button id="side-cancel" hidden>Cancel scan</button><span id="queued"></span></div>
+</nav>
+
+<div class="content">
+  <main id="page-next">
+    <section class="hero" id="hero" aria-label="Up next">
+      <div class="cover">
+        <img id="cover" alt="" hidden>
+      </div>
+      <div class="details">
+        <h1 id="artist"></h1>
+        <p id="album"></p>
+        <p id="dates" class="meta"></p>
+        <p class="meta"><span id="length"></span><span id="size"></span></p>
+        <div class="actions">
+          <button id="pick" class="primary" disabled><svg aria-hidden="true"><use href="#i-dice"/></svg>Random pick</button>
+          <button id="post" hidden><svg aria-hidden="true"><use href="#i-send"/></svg><span id="post-label"></span><span id="spinner" hidden></span></button>
+          <button id="undo" disabled><svg aria-hidden="true"><use href="#i-undo"/></svg>Undo</button>
+          <button id="replay" hidden><svg aria-hidden="true"><use href="#i-replay"/></svg>Replay</button>
+        </div>
+      </div>
+    </section>
+    <section id="recent" aria-labelledby="recent-title" hidden>
+      <h2 id="recent-title">Last 10 picks</h2>
+      <div id="wall"></div>
+    </section>
+  </main>
+
+  <main id="page-history" hidden>
+    <div class="bar">
+      <h1>History</h1>
+      <span id="history-count" class="meta"></span>
+      <button id="starred-only" class="toggle" aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg>Starred only</button>
+    </div>
+    <table id="history">
+      <thead><tr><th class="c-date">Selected on</th><th class="c-artist">Artist</th><th>Album</th><th class="c-num">Length</th><th class="c-day">Date added</th><th class="c-star"><span class="unseen">Star</span></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p id="history-empty" class="empty" hidden></p>
+  </main>
+
+  <main id="page-queue" hidden>
+    <div class="bar">
+      <h1>Queue</h1>
+      <span class="meta">Saved in <button id="queue-file" class="link" title="Click to open, right-click for more"></button></span>
+      <button id="refresh"><svg aria-hidden="true"><use href="#i-replay"/></svg><span id="refresh-label">Refresh library</span></button>
+    </div>
+    <div class="finder">
+      <input id="search" type="search" placeholder="Search by artist" aria-label="Search by artist" spellcheck="false">
+      <span class="meta">or the 10</span>
+      <button class="toggle" data-list="oldest" aria-pressed="false">Oldest</button>
+      <button class="toggle" data-list="newest" aria-pressed="false">Newest</button>
+      <button class="toggle" data-list="smallest" aria-pressed="false">Smallest</button>
+      <button class="toggle" data-list="biggest" aria-pressed="false">Biggest</button>
+    </div>
+    <p id="found" class="meta" role="status"></p>
+    <table id="results" hidden>
+      <thead><tr><th class="c-artist">Artist</th><th>Album</th><th class="c-day">Date added</th><th class="c-num" id="size-head">Size</th><th class="c-pick"><span class="unseen">Pick</span></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </main>
+
+  <main id="page-settings" hidden>
+    <div class="bar"><h1>Settings</h1><span id="version" class="meta"></span></div>
+
+    <section class="panel" aria-labelledby="s-library">
+      <h2 id="s-library">Library</h2>
+      <div class="row"><label for="s-library-dir">Music folder</label><input id="s-library-dir" data-setting="library_dir" spellcheck="false"><button type="button" id="browse-library">Browse…</button></div>
+      <div class="row"><label for="s-csv">Queue file</label><input id="s-csv" data-setting="csv_path" spellcheck="false"><button type="button" id="browse-csv">Browse…</button></div>
+      <p class="meta under">To start a new queue file, type its name here.</p>
+      <div class="row"><label for="s-log">Picks log</label><input id="s-log" readonly><button type="button" id="show-log">Show in folder</button></div>
+      <div class="row"><label for="s-count">Picks in History</label><input id="s-count" class="number" type="number" min="0" step="5" data-setting="recent_count"><span class="meta">0 shows them all</span></div>
+      <div class="row"><span class="lead">Rebuild</span><button type="button" id="rebuild">Rebuild queue…</button><span class="meta">Replaces the queue with every album in the library</span></div>
+    </section>
+
+    <section class="panel" aria-labelledby="s-discord">
+      <h2 id="s-discord">Discord</h2>
+      <div class="row"><label for="s-webhook_url">Webhook URL</label><input id="s-webhook_url" type="password" data-secret="webhook_url" autocomplete="off" spellcheck="false"><button type="button" data-remove="webhook_url">Remove</button></div>
+      <label class="opt"><input type="checkbox" data-setting="post_to_discord">Show the “Post to Discord” button</label>
+      <label class="opt"><input type="checkbox" data-setting="auto_post">Post every pick to Discord automatically</label>
+    </section>
+
+    <section class="panel" aria-labelledby="s-info">
+      <h2 id="s-info">Album info</h2>
+      <label class="opt"><input type="checkbox" data-setting="album_info">Add album info to Discord posts</label>
+      <div class="inset">
+        <label class="opt"><input type="radio" name="album_info_mode" value="comment">AI comment, written by Claude from music database facts (needs the Anthropic key)</label>
+        <label class="opt"><input type="radio" name="album_info_mode" value="genres">Release year and genres (no AI)</label>
+        <label class="opt"><input type="checkbox" data-setting="confirm_lookup">Check the artist and album names before each search</label>
+        <h3 id="sources-title"></h3>
+        <div id="sources" role="group" aria-labelledby="sources-title"></div>
+        <h3 id="personas-title">Comment personas <span class="meta">One writes each comment, never the same twice in a row</span></h3>
+        <div id="personas" role="group" aria-labelledby="personas-title"></div>
+      </div>
+      <div class="row"><label for="s-anthropic_api_key">Anthropic key</label><input id="s-anthropic_api_key" type="password" data-secret="anthropic_api_key" autocomplete="off" spellcheck="false"><button type="button" data-remove="anthropic_api_key">Remove</button></div>
+      <div class="row"><label for="s-discogs_token">Discogs token</label><input id="s-discogs_token" type="password" data-secret="discogs_token" autocomplete="off" spellcheck="false"><button type="button" data-remove="discogs_token">Remove</button></div>
+    </section>
+
+    <section class="panel" aria-labelledby="s-picking">
+      <h2 id="s-picking">Picking</h2>
+      <label class="opt"><input type="radio" name="pick_mode" value="album">Any album at random</label>
+      <label class="opt"><input type="radio" name="pick_mode" value="artist">A random artist, then their oldest queued album</label>
+      <label class="opt"><input type="radio" name="pick_mode" value="artist_newest">A random artist, then their newest queued album</label>
+      <div class="inset">
+        <p id="artist-note" class="meta"></p>
+        <label class="opt"><input type="checkbox" id="weight-count">Pick artists with more albums much more often (strong)</label>
+        <label class="opt"><input type="checkbox" id="weight-sqrt">Pick artists with more albums somewhat more often (gentle)</label>
+        <p id="weight-note" class="meta" hidden>Strong and gentle can't be combined. Untick one to use the other.</p>
+        <label class="opt"><input type="checkbox" data-setting="artist_favor_wait">Favor artists whose oldest queued album has waited longest</label>
+      </div>
+      <div class="opt"><input type="checkbox" id="s-skip" data-setting="artist_skip_recent"><label for="s-skip">Skip artists from the last</label><input type="number" class="number" min="1" data-setting="artist_skip_count" aria-label="Number of picks to skip artists from">picks</div>
+      <label class="opt"><input type="checkbox" data-setting="replay_enabled">Show the “Replay” button, for a random album you've already played</label>
+    </section>
+
+    <div id="save-bar"><span id="unsaved" class="meta"></span><button type="button" id="discard">Discard changes</button><button type="button" id="save" class="primary">Save</button></div>
+  </main>
+  <footer id="status" role="status">Starting…</footer>
+</div>
+
+<div id="menu" role="menu" hidden></div>
+<dialog id="dialog"><form method="dialog"><h2 id="dialog-title"></h2><div id="dialog-body"></div><div id="dialog-buttons"></div></form></dialog>
+<script src="app.js"></script>
+</body>
+</html>

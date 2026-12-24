@@ -6,7 +6,7 @@
 get_version() { tr -d '\r' | sed -n 's/^__version__ = "\(.*\)"/\1/p'; }
 
 changed=$(git diff --cached --name-only --diff-filter=ACMRD)
-code=$(printf '%s\n' "$changed" | grep -E '\.pyw?$' | grep -vE '^(version|build_exe)\.py$')
+code=$(printf '%s\n' "$changed" | grep -E '\.pyw?$|^ui/' | grep -vE '^(version|build_exe)\.py$')
 [ -z "$code" ] && exit 0
 
 new=$(git show :version.py 2>/dev/null | get_version)

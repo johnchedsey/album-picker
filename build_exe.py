@@ -2,13 +2,15 @@
 Build AlbumPicker.exe (a single-file Windows app) with PyInstaller.
 
 Usage:
-    python -m pip install pyinstaller   # one-time, build machine only
-    python build_exe.py
+    python -m venv .venv                                                       # one-time
+    .venv\\Scripts\\python -m pip install -r requirements-gui.txt pyinstaller   # one-time
+    .venv\\Scripts\\python build_exe.py
 
 The exe is copied to this folder. Keep it next to .env and
 album_picker_config.json: the app looks for both beside the exe.
 """
 
+import importlib.util
 import shutil
 import subprocess
 import sys
@@ -42,6 +44,10 @@ def write_version_file() -> None:
 
 
 def main() -> None:
+    # Without this PyInstaller still "succeeds", with an exe that can't open its window.
+    missing = [name for name in ("webview", "PyInstaller") if not importlib.util.find_spec(name)]
+    if missing:
+        sys.exit(f"Not installed for this Python: {', '.join(missing)}. See the top of build_exe.py.")
     write_version_file()
     subprocess.run(
         [
@@ -53,7 +59,8 @@ def main() -> None:
             "--icon", "album_picker.ico",
             "--version-file", str(VERSION_FILE),
             "--add-data", "album_picker.ico;.",  # window icon, read at runtime
-            "album_picker_gui.pyw",
+            "--add-data", "ui;ui",
+            "picker_app.pyw",
         ],
         cwd=HERE,
         check=True,

@@ -93,7 +93,7 @@ def recent_artists(history, count):
 def random_album(rows, skip=frozenset()):
     """Index of any row at random, leaving out artists in skip unless that would leave none.
 
-    Duplicated in album_picker_gui.pyw — keep in sync.
+    Duplicated in picker_core.py — keep in sync.
     """
     pool = [i for i, r in enumerate(rows) if r[0] not in skip] or list(range(len(rows)))
     return random.choice(pool)
@@ -106,7 +106,7 @@ def random_artist_album(rows, weight="equal", favor_wait=False, skip=frozenset()
     weight: "equal" (every artist the same), "count" (in proportion to queued albums) or
     "sqrt" (square root of queued albums). favor_wait multiplies that by the days the
     artist's oldest queued album has waited. Artists in skip are left out, unless that
-    would leave none. Duplicated in album_picker_gui.pyw — keep in sync.
+    would leave none. Duplicated in picker_core.py — keep in sync.
     """
     groups = {}
     for i, r in enumerate(rows):
@@ -171,7 +171,7 @@ def display_album(name, artist=None):
 
 def discord_escape(text):
     """Backslash Discord's Markdown characters, so "M*A*S*H" can't break the bold or italics.
-    Duplicated in album_picker_gui.pyw — keep in sync."""
+    Duplicated in picker_core.py — keep in sync."""
     return re.sub(r"([\\*_~`|])", r"\\\1", text)
 
 

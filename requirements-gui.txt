@@ -1,0 +1,4 @@
+# For the Windows app (picker_app.pyw) only; every other script needs just the standard library.
+#   python -m venv .venv
+#   .venv\Scripts\python -m pip install -r requirements-gui.txt pyinstaller
+pywebview==6.2.1

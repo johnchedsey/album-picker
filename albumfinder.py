@@ -9,7 +9,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-# <Artist>/<Album> folders never scanned (may hold incomplete downloads); lower-case, same list as album_picker_gui.pyw.
+# <Artist>/<Album> folders never scanned (may hold incomplete downloads); lower-case, same list as picker_core.py.
 # Also matched one level up, as <start_path>/<Artist>, when start_path itself is e.g. .../Incoming.
 EXCLUDED_ALBUMS = {("incoming", "complete"), ("incoming", "downloading")}
 
@@ -17,7 +17,7 @@ EXCLUDED_ALBUMS = {("incoming", "complete"), ("incoming", "downloading")}
 def created_time(st) -> float:
     """A folder's creation time: st_birthtime where the OS has one (Windows from Python 3.12,
     macOS). st_ctime is the creation time on older Windows Pythons, deprecated as such from
-    3.12, and the last metadata change on Linux. Duplicated in album_picker_gui.pyw — keep in sync."""
+    3.12, and the last metadata change on Linux. Duplicated in picker_core.py — keep in sync."""
     return getattr(st, "st_birthtime", None) or st.st_ctime
 
 
