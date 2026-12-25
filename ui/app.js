@@ -160,7 +160,18 @@ function renderWall() {
   const focused = document.activeElement?.closest?.(".tile")?.dataset.id;
   $("wall").replaceChildren(...picks.map(tile));
   if (focused) [...$("wall").children].find(t => t.dataset.id === focused)?.querySelector(".star").focus();
+  fitWall();
 }
+
+/** Shows the names under the wall in full, and shortens them only if the page would have to scroll. */
+function fitWall() {
+  const page = $("page-next");
+  $("wall").classList.remove("tight");
+  $("wall").classList.toggle("tight", page.scrollHeight > page.clientHeight);
+}
+const wallFit = new ResizeObserver(fitWall); // the window, or the pick above, changed size
+wallFit.observe($("page-next"));
+wallFit.observe($("hero"));
 
 function tile(pick) {
   const star = make("button", { className: "star", title: pick.starred ? "Remove star" : "Star" }, icon("star"));

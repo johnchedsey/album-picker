@@ -55,7 +55,10 @@ h1 { font-size: 30px; line-height: 1.2; }
 @media (max-width: 960px) { #wall { grid-template-columns: repeat(5, minmax(0, 96px)); } }
 .tile .art { width: 100%; aspect-ratio: 1; border-radius: 8px; }
 .tile .meta { font-size: 11.5px; }
-.tile p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile p { overflow-wrap: anywhere; }
+/* Names show in full unless the window is too small for them (fitWall() in app.js): then one line for the artist, two for the album. */
+.tight .tile p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tight .tile .meta { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
 .tile .art + p { margin-top: 5px; }
 .star { position: absolute; top: 4px; right: 4px; padding: 4px; border-radius: 50%; color: var(--muted); opacity: 0; }
 .tile:hover .star, .star:focus-visible, .star[aria-pressed="true"] { opacity: 1; }
