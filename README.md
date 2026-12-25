@@ -53,7 +53,7 @@ Or build `AlbumPicker.exe` (see below) and double-click it.
 
 The first time it runs, the Settings page opens so you can choose your incoming folder ("Music folder"), where to keep the queue file, and whether to post to Discord.
 
-**Up next** shows the current pick with its cover, length and track count, and small covers of your last 10 picks below it. The cover comes from `cover.jpg`, `folder.jpg` or `albumart.jpg` in the album's folder, or from the artwork inside its music files.
+**Up next** shows the current pick with its cover, length and track count, and small covers of your last 10 picks below it. The cover comes from `cover`, `folder` or `albumart` (`.jpg`, else `.png`) in the album's folder, or from the artwork inside its music files.
 
 - **Random pick:** picks an album and removes it from the queue. **Undo** puts the last pick back.
 - **Post to Discord** posts the pick. Settings can also post every pick automatically.

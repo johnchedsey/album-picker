@@ -17,7 +17,7 @@ from pathlib import Path
 
 from embeddedart import embedded_art
 
-COVER_NAMES = ("cover.jpg", "folder.jpg", "albumart.jpg")
+COVER_NAMES = ("cover.jpg", "folder.jpg", "albumart.jpg", "cover.png", "folder.png", "albumart.png")
 
 _ARGB32 = 0x0026200A  # PixelFormat32bppARGB
 _BICUBIC = 7  # InterpolationModeHighQualityBicubic
