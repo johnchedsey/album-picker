@@ -298,9 +298,23 @@ def obscure_prompt(persona):
         "genre, sound, songs, members, label, or history), and don't claim to know it. Joke about the "
         "obscurity itself, for example about who could possibly own a copy or what it says about the "
         "person who picked it.\n\n"
-        "Write only the sentence, as you would post it. No emoji, no hashtags, and don't "
+        "Reply with \"draft\", a first attempt, and \"final\", the finished sentence. Only \"final\" "
+        "is posted, exactly as you write it, so keep any second thoughts out of it. "
+        "No emoji, no hashtags, and don't "
         "mention MusicBrainz or Discogs."
     )
+# The reply format for obscure_prompt(). Asked for plain text, the model often corrected itself in the
+# reply ("Wait, that's over 25 words. Here's a tighter one:"), mostly over the dad's puns, and all of it
+# was posted. "draft" gives it a place to do that; only "final" is used (ask_claude()).
+DRAFT_FORMAT = {
+    "type": "json_schema",
+    "schema": {
+        "type": "object",
+        "properties": {"draft": {"type": "string"}, "final": {"type": "string"}},
+        "required": ["draft", "final"],
+        "additionalProperties": False,
+    },
+}
 # Used when no service has a match and the obscurity line can't be written by Claude either.
 OBSCURE_FALLBACKS = (
     "Not even the internet has heard of this one, which makes you either a visionary or the only customer.",
@@ -1311,16 +1325,18 @@ def write_obscure_comment(artist_raw, album_raw, persona, api_key=None, terms=No
     artist, title = (t.strip() for t in terms) if terms else search_terms(artist_raw, album_raw)
     names = {"artist": artist or artist_raw, "album": title or album_raw}
     comment, error = ask_claude(
-        obscure_prompt(persona), json.dumps(names, ensure_ascii=False) + friend_nudge(), api_key, max_chars)
+        obscure_prompt(persona), json.dumps(names, ensure_ascii=False) + friend_nudge(), api_key, max_chars,
+        draft=True)
     if comment:
         return comment, None
     _log(f"Obscurity comment failed ({error}); using a canned one")
     return random.choice(OBSCURE_FALLBACKS), error
 
 
-def ask_claude(system, user, api_key=None, max_chars=None):
+def ask_claude(system, user, api_key=None, max_chars=None, draft=False):
     """One Claude call with this system prompt and user message, its reply cut to max_chars
-    (default MAX_COMMENT_CHARS) by shorten_comment(). Returns (text or None, error or None)."""
+    (default MAX_COMMENT_CHARS) by shorten_comment(). Returns (text or None, error or None).
+    draft: the prompt asks for a DRAFT_FORMAT reply; only the first line of its "final" is used."""
     key = api_key or get_env(ANTHROPIC_KEY)
     if not key:
         return None, f"{ANTHROPIC_KEY} is not set"
@@ -1332,6 +1348,8 @@ def ask_claude(system, user, api_key=None, max_chars=None):
         "system": system,
         "messages": [{"role": "user", "content": user}],
     }
+    if draft:
+        body["output_config"]["format"] = DRAFT_FORMAT
     req = urllib.request.Request(
         ANTHROPIC_URL,
         data=json.dumps(body).encode("utf-8"),
@@ -1362,6 +1380,11 @@ def ask_claude(system, user, api_key=None, max_chars=None):
         return None, "Claude's comment was cut off"
     # Only text blocks: with thinking on, the reply can also hold (empty) thinking blocks.
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
+    if draft and text:
+        try:
+            text = json.loads(text)["final"].strip().split("\n")[0].rstrip()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None, "Claude's reply wasn't in the expected format"
     if not text:
         return None, "Claude returned an empty comment"
     return shorten_comment(text, max_chars), None
