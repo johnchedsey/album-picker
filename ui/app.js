@@ -229,7 +229,7 @@ async function post(id, listed = false) {
   const question = await api().ask_post(id, listed);
   let choice = { terms: null, skip: false };
   if (question.lookup) choice = await askLookup(question.lookup);
-  else if (question.confirm && !await ask("Post to Discord", [make("p", { textContent: `Post ${question.confirm} to Discord?` })],
+  else if (question.confirm && !await ask(`Post to ${question.to}`, [make("p", { textContent: `Post ${question.confirm} to ${question.to}?` })],
     [["Cancel", null], ["Post", true, true]])) return;
   await call(() => choice ? api().post(id, choice.terms, choice.skip, listed) : api().cancel_post(id));
 }
@@ -254,7 +254,7 @@ async function undo() {
   if (yes) await call(() => api().undo(last.id));
 }
 
-const postItem = pick => ["Post to Discord…", () => post(pick.id, true).catch(failed), view.can_post];
+const postItem = pick => [view.post_to ? `Post to ${view.post_to}…` : "Post…", () => post(pick.id, true).catch(failed), Boolean(view.post_to)];
 
 /** A right-click menu at the pointer, or below anchor when it was opened from the keyboard. */
 function openMenu(event, anchor, ...items) {
@@ -678,14 +678,20 @@ const settingsChanged = () => settingsBefore !== "" && JSON.stringify(readSettin
 
 /** Grey out what doesn't apply, and untick what can't be on. */
 function updateSettings() {
-  const webhook = hasSecret("webhook_url"), apiKey = hasSecret("anthropic_api_key"), token = hasSecret("discogs_token");
-  if (!webhook) for (const key of ["post_to_discord", "auto_post", "album_info"]) setting(key).checked = false;
+  const discord = hasSecret("webhook_url"), bluesky = Boolean(setting("bluesky_handle").value.trim()) && hasSecret("bluesky_app_password");
+  setting("discord_on").disabled = !discord; // without them the ticks stay, for when they are added
+  setting("bluesky_on").disabled = !bluesky;
+  $("discord-needs").hidden = discord;
+  $("bluesky-needs").hidden = bluesky;
+  const posting = (discord && setting("discord_on").checked) || (bluesky && setting("bluesky_on").checked);
+  const apiKey = hasSecret("anthropic_api_key"), token = hasSecret("discogs_token");
+  if (!discord && !bluesky) for (const key of ["post_to_discord", "auto_post", "album_info"]) setting(key).checked = false;
   if (setting("auto_post").checked) setting("post_to_discord").checked = false; // the button only shows after a failed post
-  setting("auto_post").disabled = setting("album_info").disabled = !webhook;
-  setting("post_to_discord").disabled = !webhook || setting("auto_post").checked;
+  setting("auto_post").disabled = setting("album_info").disabled = !posting;
+  setting("post_to_discord").disabled = !posting || setting("auto_post").checked;
 
   if (!apiKey && chosen("album_info_mode") === "comment") choose("album_info_mode", "genres");
-  const info = setting("album_info").checked, comment = chosen("album_info_mode") === "comment";
+  const info = posting && setting("album_info").checked, comment = chosen("album_info_mode") === "comment";
   for (const radio of radios("album_info_mode")) radio.disabled = !info || (radio.value === "comment" && !apiKey);
   setting("confirm_lookup").disabled = !info;
   $("sources-title").textContent = comment ? "Look albums up on, in this order (the first that finds it is used)"

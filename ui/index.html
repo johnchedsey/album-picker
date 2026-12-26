@@ -101,16 +101,22 @@
       <p class="meta under">Looks for albums that are in two folders, by name, tracks and playing times. Takes a few minutes on a big library.</p>
     </section>
 
-    <section class="panel" aria-labelledby="s-discord">
-      <h2 id="s-discord">Discord</h2>
+    <section class="panel" aria-labelledby="s-posting">
+      <h2 id="s-posting">Posting</h2>
+      <label class="opt"><input type="checkbox" data-setting="discord_on">Post to Discord<span class="meta" id="discord-needs">Needs a webhook URL</span></label>
       <div class="row"><label for="s-webhook_url">Webhook URL</label><input id="s-webhook_url" type="password" data-secret="webhook_url" autocomplete="off" spellcheck="false"><button type="button" data-remove="webhook_url">Remove</button></div>
-      <label class="opt"><input type="checkbox" data-setting="post_to_discord">Show the “Post to Discord” button</label>
-      <label class="opt"><input type="checkbox" data-setting="auto_post">Post every pick to Discord automatically</label>
+      <label class="opt apart"><input type="checkbox" data-setting="bluesky_on">Post to Bluesky<span class="meta" id="bluesky-needs">Needs a handle and an app password</span></label>
+      <div class="row"><label for="s-bluesky_handle">Handle</label><input id="s-bluesky_handle" data-setting="bluesky_handle" placeholder="you.bsky.social" autocomplete="off" spellcheck="false"></div>
+      <div class="row"><label for="s-bluesky_app_password">App password</label><input id="s-bluesky_app_password" type="password" data-secret="bluesky_app_password" autocomplete="off" spellcheck="false"><button type="button" data-remove="bluesky_app_password">Remove</button></div>
+      <p class="meta under">Make an app password in Bluesky's settings, under Privacy and security. Don't use your account's own password. Bluesky posts are public.</p>
+      <h3>When to post <span class="meta">With both on, both get the same message, kept to Bluesky's 300 characters</span></h3>
+      <label class="opt"><input type="checkbox" data-setting="post_to_discord">Show the “Post” button on the Up next page</label>
+      <label class="opt"><input type="checkbox" data-setting="auto_post">Post every pick automatically</label>
     </section>
 
     <section class="panel" aria-labelledby="s-info">
       <h2 id="s-info">Album info</h2>
-      <label class="opt"><input type="checkbox" data-setting="album_info">Add album info to Discord posts</label>
+      <label class="opt"><input type="checkbox" data-setting="album_info">Add album info to posts</label>
       <div class="inset">
         <label class="opt"><input type="radio" name="album_info_mode" value="comment">AI comment, written by Claude from music database facts (needs the Anthropic key)</label>
         <label class="opt"><input type="radio" name="album_info_mode" value="genres">Release year and genres (no AI)</label>

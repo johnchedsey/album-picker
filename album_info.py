@@ -1287,33 +1287,40 @@ def describe_genres(artist_raw, album_raw, terms=None, order=None):
 
 # --- Claude comment -------------------------------------------------------
 
-def write_comment(facts, persona, api_key=None):
+def _length_note(max_chars):
+    """For a comment that must fit in max_chars: the limit in words, which the model keeps to better."""
+    return f"\n\nKeep it to at most {max(max_chars // 7, 8)} words." if max_chars else ""
+
+
+def write_comment(facts, persona, api_key=None, max_chars=None):
     """Ask Claude for a short comment in this persona's voice, checked against `facts`.
     Returns (comment or None, error or None)."""
     angle = ("\n\nSuggested angle: " + pick_angle()
              if PERSONAS[persona].get("angle", True) else "")
     return ask_claude(
         system_prompt(persona),
-        "Facts:\n" + json.dumps(facts, indent=2, ensure_ascii=False) + angle + friend_nudge(),
-        api_key)
+        "Facts:\n" + json.dumps(facts, indent=2, ensure_ascii=False) + angle + friend_nudge()
+        + _length_note(max_chars),
+        api_key, max_chars)
 
 
-def write_obscure_comment(artist_raw, album_raw, persona, api_key=None, terms=None):
+def write_obscure_comment(artist_raw, album_raw, persona, api_key=None, terms=None, max_chars=None):
     """A cheeky one-liner about an album no lookup service knows: from Claude (in this persona's
     voice) if it can, else a canned line, so there's always a comment.
     Returns (comment, error from Claude or None); an error means the line is a canned one."""
     artist, title = (t.strip() for t in terms) if terms else search_terms(artist_raw, album_raw)
     names = {"artist": artist or artist_raw, "album": title or album_raw}
     comment, error = ask_claude(
-        obscure_prompt(persona), json.dumps(names, ensure_ascii=False) + friend_nudge(), api_key)
+        obscure_prompt(persona), json.dumps(names, ensure_ascii=False) + friend_nudge(), api_key, max_chars)
     if comment:
         return comment, None
     _log(f"Obscurity comment failed ({error}); using a canned one")
     return random.choice(OBSCURE_FALLBACKS), error
 
 
-def ask_claude(system, user, api_key=None):
-    """One Claude call with this system prompt and user message. Returns (text or None, error or None)."""
+def ask_claude(system, user, api_key=None, max_chars=None):
+    """One Claude call with this system prompt and user message, its reply cut to max_chars
+    (default MAX_COMMENT_CHARS) by shorten_comment(). Returns (text or None, error or None)."""
     key = api_key or get_env(ANTHROPIC_KEY)
     if not key:
         return None, f"{ANTHROPIC_KEY} is not set"
@@ -1357,27 +1364,28 @@ def ask_claude(system, user, api_key=None):
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
     if not text:
         return None, "Claude returned an empty comment"
-    return shorten_comment(text), None
+    return shorten_comment(text, max_chars), None
 
 
 def shorten_comment(text, limit=None):
     """Cut a comment over MAX_COMMENT_CHARS at its last full sentence that fits; failing that
-    (one long sentence), at the last whole word, with "…"."""
+    (one long sentence), at the last whole word, with "…". A "..." is a pause, not a sentence end:
+    cutting there could leave only "Whoa, man..."."""
     limit = limit or MAX_COMMENT_CHARS
     if len(text) <= limit:
         return text
     head = text[:limit + 1]  # one extra character, to see whether a sentence ends right at the limit
-    ends = [m.end() for m in re.finditer(r"[.!?…][\"”’')\]]*(?=\s)", head) if m.end() <= limit]
+    ends = [m.end() for m in re.finditer(r"(?<!\.)[.!?][\"”’')\]]*(?=\s)", head) if m.end() <= limit]
     if ends:
         return text[:ends[-1]]
     cut = head[:limit].rsplit(None, 1)[0] if " " in head[:limit] else text[:limit - 1]
-    return cut.rstrip(" ,;:–—-") + "…"
+    return cut.rstrip(" ,;:–—-.…") + "…"
 
 
 # --- Public entry points --------------------------------------------------
 
 def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, order=None,
-             personas=None, last_persona=None, persona=None, mode="comment"):
+             personas=None, last_persona=None, persona=None, mode="comment", max_chars=None):
     """Look up facts and (optionally) generate a comment.
 
     mode: "comment" (MODES; a Claude comment, as below) or "genres" (describe_genres(): the
@@ -1388,6 +1396,7 @@ def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, orde
     order: lookup service ids, best first (default DEFAULT_ORDER); see available_services().
     personas: the persona ids to choose from (default: all); last_persona is avoided if there's
     another (pick_persona()); persona forces one.
+    max_chars: the room for a comment, where a post is short (Bluesky; bluesky.comment_room()).
 
     Returns {"facts": dict | None, "comment": str | None, "error": str | None, "persona": str | None,
     "terms": (artist, album)}.
@@ -1411,10 +1420,10 @@ def describe(artist_raw, album_raw, use_llm=True, api_key=None, terms=None, orde
                 "error": None if facts else f"no match on {service_names(order)}"}
     persona = persona if persona in PERSONAS else pick_persona(personas, last_persona)
     if facts is None:
-        comment, canned = write_obscure_comment(artist_raw, album_raw, persona, api_key, terms)
+        comment, canned = write_obscure_comment(artist_raw, album_raw, persona, api_key, terms, max_chars)
         return {"facts": None, "comment": comment, "error": None, "terms": searched, "mode": "comment",
                 "persona": None if canned else persona}
-    comment, error = write_comment(facts, persona, api_key)
+    comment, error = write_comment(facts, persona, api_key, max_chars)
     return {"facts": facts, "comment": comment, "error": error, "terms": searched, "mode": "comment",
             "persona": persona if comment else None}
 
@@ -1432,29 +1441,29 @@ def persona_name(persona):
     return PERSONAS.get(persona or "", {}).get("name", "")
 
 
-def with_comment(message, comment, persona=None):
-    """The Discord message with the comment underneath as a block quote, prefixed with the
+def with_comment(message, comment, persona=None, quote="> "):
+    """The message with the comment underneath as a block quote, prefixed with the
     persona's emoji (🤖 without one) and in quotation marks: > 🧐 "comment" (unchanged if there
-    is none)."""
+    is none). quote starts each line: Discord's block quote, or "" where there is none (Bluesky)."""
     lines = [line.strip() for line in comment.splitlines() if line.strip()] if comment else []
     if not lines:
         return message
     emoji = PERSONAS.get(persona or "", {}).get("emoji", DEFAULT_EMOJI)
     lines[0] = emoji + ' "' + lines[0].lstrip('"“')  # don't double quotes Claude already added
     lines[-1] = lines[-1].rstrip('"”') + '"'
-    quoted = "\n".join("> " + line for line in lines)
+    quoted = "\n".join(quote + line for line in lines)
     return f"{message}\n{quoted}"
 
 
-def with_info(message, result):
-    """The Discord message with a describe() result's comment or year-and-genres line added
+def with_info(message, result, quote="> "):
+    """The message with a describe() result's comment or year-and-genres line added
     underneath (unchanged without one): the lines as a plain block quote, a comment through
-    with_comment()."""
+    with_comment(). quote starts each line, as in with_comment()."""
     if not (result or {}).get("comment"):
         return message
     if result.get("mode") == "genres":
-        return message + "".join(f"\n> {line}" for line in result["comment"].splitlines())
-    return with_comment(message, result["comment"], result.get("persona"))
+        return message + "".join(f"\n{quote}{line}" for line in result["comment"].splitlines())
+    return with_comment(message, result["comment"], result.get("persona"), quote)
 
 
 def main():

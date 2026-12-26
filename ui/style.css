@@ -142,6 +142,7 @@ input { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border:
 .opt { display: flex; align-items: center; gap: 9px; width: fit-content; padding: 5px 0; }
 .opt input[type="checkbox"], .opt input[type="radio"] { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); }
 .opt:has(> input:first-child:disabled) { opacity: .5; }
+.opt.apart { margin-top: 12px; }
 .inset { margin: 2px 0 6px 25px; }
 #sources > div { display: flex; align-items: center; gap: 6px; }
 #sources .opt { width: 130px; }

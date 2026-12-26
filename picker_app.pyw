@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 import album_info
+import bluesky
 import covers
 import duplicates
 import picker_core as core
@@ -40,8 +41,8 @@ DOUBLE_CLICK = 0.5  # seconds; a second pick this soon after one is the same cli
 MAX_FOUND = 500  # most search results shown
 MIN_SIZE = (720, 560)
 # Settings the page sends as on/off; save_settings() handles the others one by one.
-SWITCHES = ("post_to_discord", "auto_post", "album_info", "confirm_lookup", "replay_enabled", "artist_favor_wait",
-            "artist_skip_recent")
+SWITCHES = ("discord_on", "bluesky_on", "post_to_discord", "auto_post", "album_info", "confirm_lookup",
+            "replay_enabled", "artist_favor_wait", "artist_skip_recent")
 BUNDLE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))  # ui/ and the icon
 
 
@@ -71,7 +72,10 @@ class Card:
         self.id, self.artist, self.album, self.created = card_id, artist, album, created
         self.logged = logged  # its played.csv row; None for a replay
         self.replayed = replayed  # a replay's Picked_Date
-        self.posting = self.posted = self.failed = self.cancelled = False
+        self.posting = self.cancelled = False
+        self.sent: set[str] = set()  # the services (core.POST_SERVICES) it was posted to
+        self.failed: set[str] = set()  # those its last post didn't get to
+        self.unsent: dict[str, str] = {}  # service -> message, when a post got to only some of them
 
     @property
     def name(self) -> str:
@@ -133,7 +137,7 @@ class Api:
             except (OSError, csv.Error) as e:
                 view["queued"] = "Queue unreadable"
                 view["status"] = f"Could not read the queue or history: {e}"
-            view["can_post"] = bool(self._config["webhook_url"])
+            view["post_to"] = core.service_text(core.post_targets(self._config))
             view["seq"] = next(self._views)
             return view
 
@@ -145,12 +149,16 @@ class Api:
         if card.replayed:
             dates = f"Replay of your pick on {ago(card.replayed)}  ·  {dates}"
         # With auto-post on, the button only appears to post again after a failure or a cancel.
+        targets = core.post_targets(self._config)
+        left = self._post_left(card)
         wanted = card.failed or card.cancelled if self._config["auto_post"] else self._config["post_to_discord"]
-        label = ("Posting to Discord" if card.posting else "Posted to Discord ✓" if card.posted
-                 else "Retry Post" if card.failed else "Post to Discord")
+        name = core.service_text
+        label = ("Posting" if card.posting else f"Posted to {name(targets)} ✓" if not left
+                 else f"Post to {name(left)}" if not card.failed.intersection(left)
+                 else f"Retry {name(left)}" if card.sent.intersection(targets) else "Retry Post")
         return {"id": card.id, "artist": core.display_artist(card.artist), "album": card.album, "dates": dates,
-                "post": {"show": bool(wanted and self._config["webhook_url"]), "label": label,
-                         "busy": card.posting, "enabled": not (card.posting or card.posted)}}
+                "post": {"show": bool(wanted and targets), "label": label,
+                         "busy": card.posting, "enabled": bool(left) and not card.posting}}
 
     def _played(self) -> list[list[str]]:
         """The picks in played.csv, newest first."""
@@ -198,7 +206,7 @@ class Api:
             return self._view(auto_post=self._auto_post())
 
     def _auto_post(self) -> bool:
-        return bool(self._config["auto_post"] and self._config["webhook_url"])
+        return bool(self._config["auto_post"] and core.post_targets(self._config))
 
     def _pick(self) -> str:
         """Pick at random by the Settings rules. Returns an error message, or ""."""
@@ -599,11 +607,11 @@ class Api:
     # --- Settings page ---
 
     def settings(self) -> dict:
-        """What the Settings page shows. The webhook and keys are only reported as set or not."""
+        """What the Settings page shows. The webhook, app password and keys are only reported as set or not."""
         with self._lock:
             config = self._config
-            keys = ("library_dir", "csv_path", "recent_count", "album_info_mode", "lookup_off", "personas_off",
-                    "artist_weight", "artist_skip_count")
+            keys = ("library_dir", "csv_path", "bluesky_handle", "recent_count", "album_info_mode", "lookup_off",
+                    "personas_off", "artist_weight", "artist_skip_count")
             mode = config["pick_mode"]
             return {**{key: config[key] for key in keys}, **{key: bool(config[key]) for key in SWITCHES},
                     "pick_mode": mode if mode in core.ARTIST_MODES else "album",
@@ -614,7 +622,8 @@ class Api:
                     "version": __version__}
 
     def save_settings(self, values: dict) -> dict:
-        """Check and save the Settings page. A webhook or key is None to keep it, "" to remove it, or a new one."""
+        """Check and save the Settings page. A webhook, password or key is None to keep it,
+        "" to remove it, or a new one."""
         with self._lock:
             config = {**self._config, **{key: bool(values[key]) for key in SWITCHES}}
             for key in core.SECRET_KEYS:
@@ -668,7 +677,12 @@ class Api:
                              ("album_info_mode", tuple(album_info.MODES))):
             config[key] = values[key] if values[key] in allowed else allowed[0]
 
-        if not config["webhook_url"]:
+        config["bluesky_handle"] = bluesky.clean_handle(config["bluesky_handle"])
+        # Checked so that the account's own password isn't saved here by mistake.
+        if values["bluesky_app_password"] and not bluesky.APP_PASSWORD.fullmatch(config["bluesky_app_password"]):
+            return ("That isn't a Bluesky app password, which looks like 1234-abcd-5678-efgh. Make one in "
+                    "Bluesky's settings, under Privacy and security.")
+        if not core.services_set_up(config):
             config["post_to_discord"] = config["auto_post"] = config["album_info"] = False
         if config["auto_post"]:
             config["post_to_discord"] = False  # the button only appears when a post fails
@@ -678,7 +692,7 @@ class Api:
         config["lookup_order"] = list(dict.fromkeys(order + list(album_info.DEFAULT_ORDER)))
         config["lookup_off"] = [s for s in config["lookup_order"] if s in values["lookup_off"]]
         config["personas_off"] = [p for p in album_info.PERSONAS if p in values["personas_off"]]
-        if config["album_info"]:
+        if config["album_info"] and core.post_targets(config):
             if not any(config["discogs_token"] or not album_info.SERVICES[s]["key"] for s in core.lookup_order(config)):
                 return "Album info needs at least one lookup service turned on (Discogs also needs a token)."
             if config["album_info_mode"] == "comment" and not core.personas_on(config):
@@ -790,18 +804,27 @@ class Api:
                     pass  # the pick stays logged, just without a length
         return f"{text}  ·  {tracks} track{'s' if tracks != 1 else ''}" + (f" ({failed} unreadable)" if failed else "")
 
-    # --- Posting to Discord ---
+    # --- Posting ---
+
+    def _post_left(self, card: Card, listed: bool = False) -> list[str]:
+        """The services the next post of this album goes to: those that are on and don't have it yet.
+        When all have it, none, or every one for a listed pick, which can be posted again."""
+        targets = core.post_targets(self._config)
+        return [s for s in targets if s not in card.sent] or (targets if listed else [])
 
     def ask_post(self, card_id: str, listed: bool = False) -> dict:
         """What the page must ask before posting: {"lookup": …} to check the search terms,
-        {"confirm": name} for a listed pick (the wall or History) with no lookup to check, or {} for nothing."""
+        {"confirm": name, "to": services} for a listed pick (the wall or History) with no lookup to check, or
+        {} for nothing."""
         with self._lock:
             card = self._post_card(card_id)
             if not card:
                 return {}
+            left = self._post_left(card, listed)
             mode = core.album_info_mode(self._config)
-            if not (mode and self._config["confirm_lookup"] and not self._cached_info(card)):
-                return {"confirm": card.name} if listed else {}
+            if self._written(card, left) or not (mode and self._config["confirm_lookup"]
+                                                 and not self._cached_info(card)):
+                return {"confirm": card.name, "to": core.service_text(left)} if listed else {}
             key = (card.artist, card.album)
             artist, album = self._terms.get(key) or album_info.search_terms(*key)
             sources = album_info.service_names(core.lookup_order(self._config)) or "the lookup services"
@@ -811,22 +834,24 @@ class Api:
     def cancel_post(self, card_id: str) -> dict:
         with self._lock:
             card = self._cards.get(card_id)
-            if card and not card.posted:
+            if card and self._post_left(card):
                 card.cancelled = True  # with auto-post on, shows the button so it can be posted later
             self._status = "Post cancelled."
             return self._view()
 
     def post(self, card_id: str, terms: list[str] | None = None, skip: bool = False, listed: bool = False) -> dict:
-        """Post an album. terms: the (artist, album) from the search check; skip: without album info;
+        """Post an album to every service that is on, or to those an earlier post didn't get to.
+        terms: the (artist, album) from the search check; skip: without album info;
         listed: chosen from the wall or History, so it may be one that was already posted."""
         with self._lock:
             card = self._post_card(card_id)
-            url = self._config["webhook_url"]
-            if not card or not url or card.posting or (card.posted and not listed):
+            services = self._post_left(card, listed) if card else []
+            if not services or card.posting:
                 return self._view()
+            messages = self._written(card, services)
             key = (card.artist, card.album)
             search = None
-            if terms and not skip:
+            if terms and not skip and not messages:
                 search = (str(terms[0]).strip(), str(terms[1]).strip())
                 if not search[0]:
                     return self._view()
@@ -836,17 +861,35 @@ class Api:
                 else:
                     self._terms[key] = search
             card.posting = True
-        self._push_view("Posting to Discord...")
-        ok, status, note = False, "Discord post failed.", ""
+            config = dict(self._config)
+            again = card.sent.issuperset(services)
+        self._push_view(f"Posting to {core.service_text(services)}...")
+        results, note = {}, ""  # service -> (success, status string)
         try:
-            message, note = self._message(card, search, skip)
-            ok, status = core.post_to_discord(url, message)
+            if not messages:
+                messages, note = self._messages(card, services, search, skip)
+            for service in services:
+                results[service] = core.post(service, config, messages[service])
         finally:
+            sent = {s for s, (ok, _) in results.items() if ok}
             with self._lock:
                 card.posting = False
-                card.posted, card.failed = card.posted or ok, not ok
-                self._status = status + note
+                # Posting again starts over, unless it got nowhere: then the earlier post still stands.
+                card.sent = sent if again and sent else card.sent | sent
+                card.failed = set(services) - sent
+                # The rest must get the same message, so keep it as it was written.
+                card.unsent = messages if card.failed and (sent or card.unsent) else {}
+                statuses = [status for ok, status in results.values() if not ok or len(services) == 1]
+                if sent and len(services) > 1:
+                    statuses.insert(0, f"Posted to {core.service_text(sent)}")
+                self._status = (". ".join(statuses) or "Post failed.") + note
         return self._view()
+
+    @staticmethod
+    def _written(card: Card, services: list[str]) -> dict[str, str]:
+        """The messages for these services from a post that got to the others; empty if there was none."""
+        wanted = set(services)
+        return card.unsent if wanted and wanted <= card.failed & card.unsent.keys() else {}
 
     def _push_view(self, status: str) -> None:
         with self._lock:
@@ -872,25 +915,28 @@ class Api:
         info = self._infos.get((card.artist, card.album))
         return info if info and info.get("mode", "comment") == core.album_info_mode(self._config) else None
 
-    def _message(self, card: Card, terms: tuple[str, str] | None, skip: bool) -> tuple[str, str]:
-        """The Discord message, and a note for the status line. A failed lookup never stops the post."""
+    def _messages(self, card: Card, services: list[str], terms: tuple[str, str] | None,
+                  skip: bool) -> tuple[dict[str, str], str]:
+        """The message for each service, and a note for the status line. A failed lookup never stops the post."""
         artist, album = card.artist, card.album
         with self._lock:
             config = dict(self._config)
             info = self._cached_info(card)
         mode = core.album_info_mode(config)
         if not mode:
-            return core.discord_message(artist, album), ""
+            return core.post_messages(artist, album, services), ""
         if skip:
             what = "an album comment" if mode == "comment" else "album info"
-            return core.discord_message(artist, album), f" (posted without {what})"
+            return core.post_messages(artist, album, services), f" (posted without {what})"
         length = self._length_text(artist, album) if mode == "genres" else ""
         if info is None:
             self._push_status("Looking up album info...")
+            names = core.post_names(artist, album, {"terms": terms or album_info.search_terms(artist, album)})
+            room = max(bluesky.comment_room(names), bluesky.MIN_COMMENT) if "bluesky" in services else None
             try:
                 info = album_info.describe(artist, album, api_key=config["anthropic_api_key"], terms=terms,
                                            order=core.lookup_order(config), personas=core.personas_on(config),
-                                           last_persona=config["last_persona"], mode=mode)
+                                           last_persona=config["last_persona"], mode=mode, max_chars=room)
             except Exception as e:  # a lookup bug must never cost the post
                 info = {"facts": None, "comment": None, "error": str(e), "persona": None, "mode": mode}
             with self._lock:
@@ -899,17 +945,17 @@ class Api:
                 if info.get("persona"):
                     self._config["last_persona"] = info["persona"]  # so the next comment differs
                     self._save_config()
-            self._push_status("Posting to Discord...")
-        message = core.discord_message(artist, album, info, length)
+            self._push_status(f"Posting to {core.service_text(services)}...")
+        messages = core.post_messages(artist, album, services, info, length)
         if not info["comment"]:
-            return message, f" (no {'album comment' if mode == 'comment' else 'album info'}: {info['error']})"
+            return messages, f" (no {'album comment' if mode == 'comment' else 'album info'}: {info['error']})"
         facts = info["facts"] or {}
         notes = [f"album info from {facts['source']}"] if facts.get("source") else []
         if facts.get("failed"):
             notes.append(f"{facts['failed']} failed")
         if info.get("persona"):
             notes.append(f"comment by {album_info.persona_name(info['persona'])}")
-        return album_info.with_info(message, info), f" ({', '.join(notes)})" if notes else ""
+        return messages, f" ({', '.join(notes)})" if notes else ""
 
     def _length_text(self, artist: str, album: str) -> str:
         """The album's length for the post: as totalled this session, as logged, or from its files."""

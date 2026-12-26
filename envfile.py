@@ -18,6 +18,8 @@ ENV_PATH = (
 WEBHOOK_KEY = "DISCORD_WEBHOOK_URL"
 ANTHROPIC_KEY = "ANTHROPIC_API_KEY"  # album_info.py's Claude comment
 MUSICBRAINZ_CONTACT_KEY = "MUSICBRAINZ_CONTACT"  # optional, for album_info.py's MusicBrainz User-Agent
+BLUESKY_HANDLE_KEY = "BLUESKY_HANDLE"  # not a secret, but kept with its password
+BLUESKY_PASSWORD_KEY = "BLUESKY_APP_PASSWORD"  # an app password, never the account's own
 DISCOGS_KEY = "DISCOGS_TOKEN"  # album_info.py's Discogs lookups (a personal access token)
 
 

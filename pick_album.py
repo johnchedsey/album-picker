@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Album picker — randomly selects an album from albums.csv,
-removes it from the file, and posts to Discord.
+removes it from the file, and posts to Discord and/or Bluesky.
 
 Usage: python3 pick_album.py
 """
@@ -17,7 +17,8 @@ import sys
 import time
 from datetime import datetime
 
-from envfile import WEBHOOK_KEY, get_env
+import bluesky
+from envfile import BLUESKY_HANDLE_KEY, BLUESKY_PASSWORD_KEY, WEBHOOK_KEY, get_env
 from version import __version__
 
 if "--version" in sys.argv[1:]:
@@ -26,7 +27,11 @@ if "--version" in sys.argv[1:]:
 
 # --- Config ---
 CSV_PATH = "albums.csv"  # path to your CSV file
+# Where to post: "discord", "bluesky" or both, which then get the same message (kept to Bluesky's 300
+# characters). Discord needs DISCORD_WEBHOOK_URL in .env, Bluesky BLUESKY_HANDLE and BLUESKY_APP_PASSWORD.
+POST_TO = ("discord",)
 WEBHOOK_URL = get_env(WEBHOOK_KEY)  # from .env next to this script, or the environment
+BLUESKY_LOGIN = (get_env(BLUESKY_HANDLE_KEY), get_env(BLUESKY_PASSWORD_KEY))
 MAX_RETRIES = 5
 # "album": any queued album, all equally likely.
 # "artist": a random artist (each equally likely), then their oldest queued album by Created_Date.
@@ -38,8 +43,7 @@ ARTIST_FAVOR_WAIT = False  # favor artists whose oldest queued album has waited 
 # Both modes:
 ARTIST_SKIP_RECENT = 0      # skip artists of the last N picks in played.csv beside CSV_PATH (0 = off;
                             # only the GUI writes played.csv, so CLI picks aren't counted)
-# Add album info under the Discord post (album_info.py). Same as the GUI's Settings → "Add album info
-# to Discord posts".
+# Add album info under the post (album_info.py). Same as the GUI's Settings → "Add album info to posts".
 ALBUM_INFO = False
 # What album info: "comment" (a short Claude comment, checked against a lookup service's facts; needs
 # ANTHROPIC_API_KEY in .env) or "genres" (the release year and genres from every lookup service, no AI).
@@ -55,9 +59,16 @@ LOOKUP_ORDER = ("musicbrainz", "discogs")
 PERSONAS = ("critic", "fanboy", "jaded", "confused", "clueless", "stoner", "dry", "boomer", "punk",
             "dad")
 
-if not WEBHOOK_URL:
-    print(f"Error: {WEBHOOK_KEY} is not set. Add it to .env (see .env.example).")
+if not POST_TO or not set(POST_TO) <= {"discord", "bluesky"}:
+    print(f'Error: POST_TO must list "discord", "bluesky" or both, not {POST_TO!r}.')
     sys.exit(1)
+needed = {"discord": {WEBHOOK_KEY: WEBHOOK_URL},
+          "bluesky": dict(zip((BLUESKY_HANDLE_KEY, BLUESKY_PASSWORD_KEY), BLUESKY_LOGIN))}
+for service in POST_TO:
+    for key, value in needed[service].items():
+        if not value:
+            print(f"Error: {key} is not set. Add it to .env (see .env.example).")
+            sys.exit(1)
 
 # --- Load CSV ---
 if not os.path.exists(CSV_PATH):
@@ -220,47 +231,57 @@ def save_queue():
     print(f"{len(data)} albums remaining in queue.")
 
 
-# --- Post to Discord (with retry on 429) ---
-# The queue is saved only once the post went out: if it fails, the album stays queued (and the
-# exit code is 1), so a scheduled run that hits a Discord or network outage loses nothing.
-message = "💿 Up Next: **{}** — *{}*".format(discord_escape(display_artist(artist)),
-                                              discord_escape(display_album(album, artist)))
+# --- The message ---
+names = (display_artist(artist), display_album(album, artist))
+info = None
 if ALBUM_INFO:
     import album_info
-    from album_info import describe, with_info
+    from album_info import describe
     print("Looking up album info...")
     album_info.on_status = lambda text: print(f"   {text}")
-    info = describe(artist, album, order=LOOKUP_ORDER, personas=PERSONAS, mode=ALBUM_INFO_MODE)
+    room = None
+    if "bluesky" in POST_TO:
+        room = bluesky.comment_room(album_info.message_names({"terms": album_info.search_terms(artist, album)}, *names))
+        room = max(room, bluesky.MIN_COMMENT)
+    info = describe(artist, album, order=LOOKUP_ORDER, personas=PERSONAS, mode=ALBUM_INFO_MODE, max_chars=room)
     # Name the album as it was searched (cleaned folder names), not by its folder names.
-    names = album_info.message_names(info, display_artist(artist), display_album(album, artist))
-    message = "💿 Up Next: **{}** — *{}*".format(*map(discord_escape, names))
+    names = album_info.message_names(info, *names)
+if "bluesky" in POST_TO:
+    names, info = bluesky.fit(names, info)  # before either message is made, so both say the same
+if ALBUM_INFO:
     if info["comment"]:
-        message = with_info(message, info)
         label = "Album info" if info.get("mode") == "genres" else album_info.persona_name(info["persona"]) or "Comment"
         print(f"   {label}: {info['comment']}\n")
     else:
         print(f"No album info: {info['error']}")
-# Ping no one, whatever a folder name, comment or database text says ("@everyone", "<@123>").
-payload = json.dumps({"content": message, "allowed_mentions": {"parse": []}}).encode("utf-8")
 
-posted = False
-for attempt in range(1, MAX_RETRIES + 1):
-    req = urllib.request.Request(
-        WEBHOOK_URL,
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "AlbumPickerScript/1.0"
-        },
-        method="POST"
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as res:
-            print(f"Posted to Discord (status {res.status})")
-            posted = True
-            break
-    except urllib.error.HTTPError as e:
-        if e.code == 429:
+
+# --- Posting (with retry on 429) ---
+def post_to_discord():
+    """Returns whether the post went out."""
+    message = "💿 Up Next: **{}** — *{}*".format(*map(discord_escape, names))
+    if info:
+        message = album_info.with_info(message, info)
+    # Ping no one, whatever a folder name, comment or database text says ("@everyone", "<@123>").
+    payload = json.dumps({"content": message, "allowed_mentions": {"parse": []}}).encode("utf-8")
+    for attempt in range(1, MAX_RETRIES + 1):
+        req = urllib.request.Request(
+            WEBHOOK_URL,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "AlbumPickerScript/1.0"
+            },
+            method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as res:
+                print(f"Posted to Discord (status {res.status})")
+                return True
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                print(f"Discord post failed: {e}")
+                return False
             try:
                 error_body = json.loads(e.read().decode("utf-8"))
                 retry_after = float(error_body.get("retry_after", 5))
@@ -268,16 +289,27 @@ for attempt in range(1, MAX_RETRIES + 1):
                 retry_after = 5
             print(f"Rate limited by Discord. Retrying in {retry_after:.1f}s (attempt {attempt}/{MAX_RETRIES})...")
             time.sleep(retry_after)
-        else:
+        except Exception as e:
             print(f"Discord post failed: {e}")
-            break
-    except Exception as e:
-        print(f"Discord post failed: {e}")
-        break
-else:
+            return False
     print("Failed to post to Discord after maximum retries.")
+    return False
 
-if not posted:
+
+def post_to_bluesky():
+    """Returns whether the post went out."""
+    ok, status = bluesky.post(*BLUESKY_LOGIN, bluesky.text(names, info))
+    print(status)
+    return ok
+
+
+# The queue is saved only once a post went out: if none did, the album stays queued, so a scheduled
+# run that hits an outage loses nothing. The exit code is 1 if any post failed.
+send = {"discord": post_to_discord, "bluesky": post_to_bluesky}
+results = [send[service]() for service in dict.fromkeys(POST_TO)]
+if not any(results):
     print(f"{display_artist(artist)} — {album} was left in the queue.")
     sys.exit(1)
 save_queue()
+if not all(results):
+    sys.exit(1)

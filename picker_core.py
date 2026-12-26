@@ -1,6 +1,6 @@
 """
 Album Picker core - everything the GUI does that needs no window: settings, the
-queue and history CSVs, library scans, picking, and posting to Discord.
+queue and history CSVs, library scans, picking, and posting to Discord and Bluesky.
 
 Standard library only, and no window code. Nothing here shows a dialog or keeps
 state between calls, so any front end can use it.
@@ -22,8 +22,10 @@ from datetime import datetime
 from pathlib import Path
 
 import album_info
+import bluesky
 from audiolength import AUDIO_EXTS
-from envfile import ANTHROPIC_KEY, DISCOGS_KEY, WEBHOOK_KEY, get_env, set_env
+from envfile import (ANTHROPIC_KEY, BLUESKY_HANDLE_KEY, BLUESKY_PASSWORD_KEY, DISCOGS_KEY, WEBHOOK_KEY, get_env,
+                     set_env)
 
 APP_DIR = (
     Path(sys.executable).parent if getattr(sys, "frozen", False)
@@ -42,11 +44,16 @@ EXCLUDED_ALBUMS = {("incoming", "complete"), ("incoming", "downloading")}
 DEFAULT_CONFIG = {
     "library_dir": "",
     "csv_path": str(APP_DIR / "albums.csv"),
-    "webhook_url": "",
-    "post_to_discord": True,
-    "auto_post": False,  # post each pick to Discord as soon as it is made
+    # Where posts go: each service that is on and set up gets the same message (post_targets()).
+    "discord_on": True,
+    "webhook_url": "",  # secret: lives in .env, never in the JSON config
+    "bluesky_on": False,
+    "bluesky_handle": "",  # not secret, but lives in .env beside the app password
+    "bluesky_app_password": "",  # secret: lives in .env, never in the JSON config
+    "post_to_discord": True,  # show the Post button (named when Discord was the only service)
+    "auto_post": False,  # post each pick as soon as it is made
     "anthropic_api_key": "",  # secret: lives in .env, never in the JSON config
-    "album_info": False,  # add album info under each Discord post (album_info_mode says what)
+    "album_info": False,  # add album info under each post (album_info_mode says what)
     # "comment": a Claude comment, checked against a lookup service (needs the Anthropic API key);
     # "genres": the release year and genres from every lookup service (album_info.MODES)
     "album_info_mode": "comment",
@@ -79,7 +86,7 @@ ARTIST_MODES = ("artist", "artist_newest")  # pick_mode values that pick a rando
 # --- Config ---
 
 def load_config() -> dict:
-    """Settings come from the JSON config; the webhook URL (a secret) comes from .env."""
+    """Settings come from the JSON config; the secrets (SECRET_KEYS) come from .env."""
     config = dict(DEFAULT_CONFIG)
     saved = {}
     if CONFIG_PATH.exists():
@@ -97,8 +104,9 @@ def load_config() -> dict:
     # Read every secret from .env before saving: save_config() writes them back to .env, so
     # saving first would blank the keys and overwrite a newer webhook with the legacy one.
     config["webhook_url"] = get_env(WEBHOOK_KEY) or legacy_url
-    config["anthropic_api_key"] = get_env(ANTHROPIC_KEY)
-    config["discogs_token"] = get_env(DISCOGS_KEY)
+    for key, env_key in SECRET_KEYS.items():
+        if key != "webhook_url":
+            config[key] = get_env(env_key)
     if "webhook_url" in saved:
         save_config(config)  # drops webhook_url from the JSON
     # Every known service once, in the saved order, new ones (added in a later version) last.
@@ -112,7 +120,7 @@ def load_config() -> dict:
 
 
 def album_info_mode(config: dict) -> str | None:
-    """What album info to add under Discord posts: "comment" or "genres", or None when it's off
+    """What album info to add under posts: "comment" or "genres", or None when it's off
     (or the comment is chosen but there's no Anthropic API key)."""
     if not config.get("album_info"):
         return None
@@ -131,7 +139,26 @@ def personas_on(config: dict) -> list[str]:
 
 
 # config key -> .env key
-SECRET_KEYS = {"webhook_url": WEBHOOK_KEY, "anthropic_api_key": ANTHROPIC_KEY, "discogs_token": DISCOGS_KEY}
+SECRET_KEYS = {"webhook_url": WEBHOOK_KEY, "bluesky_handle": BLUESKY_HANDLE_KEY,
+               "bluesky_app_password": BLUESKY_PASSWORD_KEY, "anthropic_api_key": ANTHROPIC_KEY,
+               "discogs_token": DISCOGS_KEY}
+POST_SERVICES = {"discord": "Discord", "bluesky": "Bluesky"}  # in the order they are posted to
+
+
+def services_set_up(config: dict) -> list[str]:
+    """The services with everything needed to post to them, whether or not they are on."""
+    ready = {"discord": config["webhook_url"], "bluesky": config["bluesky_handle"] and config["bluesky_app_password"]}
+    return [s for s in POST_SERVICES if ready[s]]
+
+
+def post_targets(config: dict) -> list[str]:
+    """The services a post goes to: those that are on and set up."""
+    return [s for s in services_set_up(config) if config[f"{s}_on"]]
+
+
+def service_text(services) -> str:
+    """ "Discord", "Bluesky" or "Discord and Bluesky"."""
+    return " and ".join(name for s, name in POST_SERVICES.items() if s in services)
 
 
 def save_config(config: dict) -> None:
@@ -472,13 +499,26 @@ def display_album(name: str, artist: str = "") -> str:
     return name
 
 
-def discord_message(artist: str, album: str, info: dict | None = None, length: str = "") -> str:
-    """The Discord post for this album folder. With an album_info.describe() result (info), its
-    searched names (cleaned, or as edited in LookupDialog) replace the folder names. length
-    ("17:26", "1:02:03") goes in brackets after the album name."""
-    names = (display_artist(artist), display_album(album, artist))
-    if info:
-        names = album_info.message_names(info, *names)
+def post_names(artist: str, album: str, info: dict | None = None) -> tuple[str, str]:
+    """The (artist, album) a post names. With an album_info.describe() result (info), its searched
+    names (cleaned, or as edited in the search check) replace the folder names."""
+    return album_info.message_names(info, display_artist(artist), display_album(album, artist))
+
+
+def post_messages(artist: str, album: str, services, info: dict | None = None, length: str = "") -> dict[str, str]:
+    """The post for this album folder, as each of these services takes it: service -> text. The words
+    are the same everywhere, so with Bluesky among them all are kept to its length limit; only the
+    formatting differs. length ("17:26", "1:02:03") goes in brackets after the album name."""
+    names = post_names(artist, album, info)
+    if "bluesky" in services:
+        names, info = bluesky.fit(names, info, length)
+    make = {"discord": lambda: album_info.with_info(discord_message(names, length), info),
+            "bluesky": lambda: bluesky.text(names, info, length)}
+    return {s: make[s]() for s in services}
+
+
+def discord_message(names: tuple[str, str], length: str = "") -> str:
+    """The first line of a Discord post."""
     message = "💿 Up Next: **{}** — *{}*".format(*map(discord_escape, names))
     return f"{message} ({length})" if length else message
 
@@ -511,6 +551,13 @@ def time_since(date_str: str) -> str:
     if days or not parts:
         parts.append(f"{days} day{'s' if days != 1 else ''}")
     return ", ".join(parts)
+
+
+def post(service: str, config: dict, message: str) -> tuple[bool, str]:
+    """Send a message to one service. Returns (success, status string)."""
+    if service == "bluesky":
+        return bluesky.post(config["bluesky_handle"], config["bluesky_app_password"], message)
+    return post_to_discord(config["webhook_url"], message)
 
 
 def post_to_discord(webhook_url: str, message: str) -> tuple[bool, str]:
