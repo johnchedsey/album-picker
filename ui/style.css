@@ -111,6 +111,18 @@ dialog.wide { width: min(760px, 92vw); }
 .checks .name { flex: 1; min-width: 0; }
 #dialog-body .checks .meta { margin: 0; flex: none; }
 .checks button { padding: 3px 12px; flex: none; }
+.pairs { max-height: 56vh; overflow: auto; margin-top: 12px; padding-right: 8px; white-space: normal; }
+.pairs .group:first-child { margin-top: 0; }
+#dialog-body .pairs .meta { margin: 0; }
+.pair { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 10px; }
+.pair .name { font-weight: 600; }
+.pair button { margin-top: 8px; padding: 3px 12px; }
+.pair details { margin-top: 10px; font-size: 13px; }
+.pair summary { width: fit-content; color: var(--accent); }
+.pair ol { margin: 0; padding: 0; list-style: none; }
+.pair li { display: flex; gap: 10px; padding: 2px 0; font-variant-numeric: tabular-nums; }
+.pair li .name { flex: 1; min-width: 0; font-weight: 400; }
 input { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border: 1px solid #c9cac4; border-radius: 8px; background: #fff; color: var(--text); font: inherit; }
 
 /* Settings */
@@ -122,6 +134,7 @@ input { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border:
 .panel h3.off, .panel .off { opacity: .5; }
 .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .row > :first-child { width: 118px; flex: none; }
+.row button { flex: none; }
 .row input { flex: 1; min-width: 0; margin: 0; }
 .row input[readonly] { background: var(--page); color: var(--muted); }
 .row input.number, .opt input.number { flex: none; width: 84px; margin: 0; padding: 5px 8px; }

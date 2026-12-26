@@ -97,6 +97,8 @@
       <div class="row"><label for="s-log">Picks log</label><input id="s-log" readonly><button type="button" id="show-log">Show in folder</button></div>
       <div class="row"><label for="s-count">Picks in History</label><input id="s-count" class="number" type="number" min="0" step="5" data-setting="recent_count"><span class="meta">0 shows them all</span></div>
       <div class="row"><span class="lead">Rebuild</span><button type="button" id="rebuild">Rebuild queue…</button><span class="meta">Replaces the queue with every album in the library</span></div>
+      <div class="row"><span class="lead">Duplicates</span><button type="button" id="find-duplicates">Find duplicates…</button><button type="button" id="last-duplicates" hidden></button></div>
+      <p class="meta under">Looks for albums that are in two folders, by name, tracks and playing times. Takes a few minutes on a big library.</p>
     </section>
 
     <section class="panel" aria-labelledby="s-discord">

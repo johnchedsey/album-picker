@@ -102,6 +102,8 @@ function render(next) {
   $("queue-file").textContent = view.queue_file;
   $("side-cancel").hidden = !view.scanning;
   $("refresh-label").textContent = view.scanning ? "Cancel scan" : "Refresh library";
+  $("last-duplicates").hidden = !view.duplicates_kept;
+  $("last-duplicates").textContent = `Last results (${view.duplicates_kept})`;
 }
 
 function showAlbum(card) {
@@ -213,7 +215,8 @@ async function call(action) {
       if (next.picked) showPage("next");
       if (next.auto_post) await post(next.card.id);
       if (next.notice) await ask(next.notice.title, [make("p", { textContent: next.notice.text })], [["OK", null, true]]);
-      if (next.changes) await reviewScan(next);
+      if (next.duplicates) await reviewDuplicates(next.duplicates);
+      else if (next.changes) await reviewScan(next);
       else if (next.no_audio && next.no_audio.length) await reviewNoAudio(next.no_audio);
     }
   } catch (error) {
@@ -541,6 +544,62 @@ async function reviewNoAudio(albums) {
     [["Close", null, true]], true);
 }
 
+// --- Duplicates ---
+
+const DUPLICATE_GROUPS = [
+  ["Likely duplicates", "The same music in two folders.", ["exact", "same"]],
+  ["Worth checking", "Alike, but not clearly the same recording.", ["maybe"]],
+  ["Included in a bigger album", "Such as a single or EP that is also on a collection. You may want to keep both.", ["part"]],
+];
+
+async function reviewDuplicates(found) {
+  const message = make("p");
+  const list = make("div", { className: "pairs" });
+  const again = make("button", { type: "button", textContent: "Check again" });
+  const fill = pairs => {
+    message.textContent = pairs.length
+      ? "Nothing is deleted for you. Open the folders to compare them and delete the one you don't want, then click Check again. Refresh library removes deleted folders from the queue."
+      : "No duplicate albums found.";
+    list.hidden = again.hidden = !pairs.length;
+    list.replaceChildren(...DUPLICATE_GROUPS.flatMap(([title, help, kinds]) => {
+      const group = pairs.filter(pair => kinds.includes(pair.kind));
+      return group.length ? [make("section", { className: "group" }, make("h3", { textContent: `${title} (${group.length})` }),
+        make("p", { className: "meta", textContent: help }), ...group.map(duplicatePair))] : [];
+    }));
+  };
+  const duplicatePair = ({ why, albums }) => {
+    const tracks = make("details", {}, make("summary", { textContent: "Compare tracks" }),
+      make("div", { className: "sides" }, ...albums.map(album => make("ol", {}, ...album.tracks.map(({ name, length }) =>
+        make("li", {}, make("span", { className: "name", textContent: name }), make("span", { textContent: length })))))));
+    return make("article", { className: "pair" }, make("p", { textContent: why }),
+      make("div", { className: "sides" }, ...albums.map(({ artist, album, about }) => {
+        const open = make("button", { type: "button", textContent: "Open folder" });
+        open.setAttribute("aria-label", `Open folder: ${artist}, ${album}`);
+        open.addEventListener("click", async () => {
+          const problem = await api().open_duplicate(artist, album);
+          if (problem) message.textContent = problem;
+        });
+        return make("div", {}, make("p", { textContent: artist }), make("p", { className: "name", textContent: album }),
+          make("p", { className: "meta", textContent: about }), open);
+      })), tracks);
+  };
+  again.addEventListener("click", async () => {
+    again.disabled = true;
+    message.textContent = "Checking the folders again…";
+    try {
+      const left = await api().check_duplicates();
+      fill(left);
+      view.duplicates_kept = left.length;
+      $("last-duplicates").hidden = !left.length;
+      $("last-duplicates").textContent = `Last results (${left.length})`;
+    } catch (error) {
+      message.textContent = `Something went wrong: ${error.message || error}`;
+    } finally { again.disabled = false; }
+  });
+  fill(found);
+  await ask("Duplicate albums", [message, list, make("p", { className: "meta" }, again)], [["Close", null, true]], true);
+}
+
 // --- Settings page: picker_app.pyw's save_settings() applies the same rules again when saving ---
 
 const settingsPage = $("page-settings");
@@ -684,13 +743,16 @@ async function browse(what, key) {
   updateSettings();
 }
 
-/** Like the old window's button, this saves the settings first, so it scans the folder shown on the page. */
+/** Saves the settings first, like the old window did, so the scan is of the folder shown on the page. */
+async function readyToScan(title) {
+  if (settingsChanged() && !await saveSettings()) return false;
+  if (!view.scanning) return true;
+  await ask(title, [make("p", { textContent: "A library scan is already running. Cancel it or wait for it to finish." })], [["OK", null, true]]);
+  return false;
+}
+
 async function rebuildQueue() {
-  if (settingsChanged() && !await saveSettings()) return;
-  if (view.scanning) {
-    await ask("Rebuild queue", [make("p", { textContent: "A library scan is already running. Cancel it or wait for it to finish." })], [["OK", null, true]]);
-    return;
-  }
+  if (!await readyToScan("Rebuild queue")) return;
   const yes = await ask("Rebuild queue", [make("p", { textContent: `Rescan all of ${setting("library_dir").value} and write a new ${view.queue_file} listing every album found?` }),
     make("p", { className: "meta", textContent: "The current queue is replaced, so albums you've already played come back. The picks log is not changed." })],
     [["Cancel", null], ["Rebuild queue", true, true]]);
@@ -713,6 +775,10 @@ $("browse-library").addEventListener("click", () => browse("library", "library_d
 $("browse-csv").addEventListener("click", () => browse("queue", "csv_path").catch(failed));
 $("show-log").addEventListener("click", () => call(() => api().show_history(setting("csv_path").value.trim())));
 $("rebuild").addEventListener("click", () => rebuildQueue().catch(failed));
+$("find-duplicates").addEventListener("click", async () => {
+  if (await readyToScan("Find duplicates")) await call(() => api().find_duplicates());
+});
+$("last-duplicates").addEventListener("click", () => api().last_duplicates().then(reviewDuplicates).catch(failed));
 $("discard").addEventListener("click", () => loadSettings().catch(failed));
 $("save").addEventListener("click", () => saveSettings().catch(failed));
 

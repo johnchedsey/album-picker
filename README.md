@@ -66,6 +66,8 @@ The first time it runs, the Settings page opens so you can choose your incoming 
 
 - **Refresh library** finds albums added since the last scan and offers to queue them. It also offers to drop queued albums whose folders are gone. Albums you've already played don't come back.
 
+**Settings → Library → Find duplicates** looks for albums you have in two folders, even when the folders are named differently. It compares names, track titles, file sizes and playing times, which takes a few minutes on a big library, and lists the pairs in three groups: likely duplicates, ones worth checking, and singles or EPs that are also on a bigger album. Compare the tracks side by side and open either folder in File Explorer. Album Picker never deletes anything: delete the copy you don't want yourself, then use **Check again**, and **Refresh library** to take it off the queue.
+
 Every pick is logged to `played.csv` beside the queue. If you turn down a new album during a refresh, it's logged there as `skipped` so it isn't offered again.
 
 ### Command line

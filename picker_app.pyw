@@ -26,6 +26,7 @@ from pathlib import Path
 
 import album_info
 import covers
+import duplicates
 import picker_core as core
 from audiolength import album_length, format_length
 from version import __version__
@@ -103,6 +104,7 @@ class Api:
         self._closing = threading.Event()  # stops long reads of the library once the window closes
         self._changes = (0, [], [])  # the last scan's (number, new albums, queued albums that are gone)
         self._no_audio: tuple[Path, list] = (Path(), [])  # library folder, [(album row, note)]
+        self._duplicates: tuple[Path, list] = (Path(), [])  # library folder, what duplicates.find() found
         album_info.on_status = self._push_status
 
     # --- What the page shows ---
@@ -120,7 +122,7 @@ class Api:
         with self._lock:
             view = {"status": self._status, "card": self._card_view(), "undo": None, "wall": [],
                     "replay": bool(self._config["replay_enabled"]), "queued": "", "scanning": self._scan is not None,
-                    "queue_file": self._queue_path.name, **extra}
+                    "queue_file": self._queue_path.name, "duplicates_kept": len(self._duplicates[1]), **extra}
             if error:
                 view["error"] = {"title": error[0], "text": error[1]}
             if self._undo:
@@ -411,9 +413,15 @@ class Api:
         """Scan the library and write a brand-new queue of every album found. The page has asked first."""
         return self._scan_library("Rebuild queue", self._write_new_queue)
 
-    def _scan_library(self, title: str, finish) -> dict:
-        """Scan without holding the lock, then return finish(title, found, unreadable),
-        called with the lock held, unless the scan failed, was cancelled or found nothing."""
+    def find_duplicates(self) -> dict:
+        """Look for albums that are in the library twice. The view gets the "duplicates" to inspect."""
+        return self._scan_library("Find duplicates", self._keep_duplicates,
+                                  lambda *scan: duplicates.find(*scan, progress=self._push_status))
+
+    def _scan_library(self, title: str, finish, check=core.find_albums_without_audio) -> dict:
+        """Scan, and check(library, found, cancel) the albums, without holding the lock. Then return
+        finish(title, found, unreadable, (library, what check found)), called with the lock held,
+        unless the scan failed, was cancelled or found nothing."""
         with self._lock:
             library, queue_path = Path(self._config["library_dir"]), self._queue_path
             if not self._config["library_dir"] or not library.is_dir():
@@ -422,10 +430,10 @@ class Api:
                 return self._view()
             cancel = self._scan = threading.Event()
         self._push_view(f"Scanning {library} ...")
-        found, unreadable, no_audio, problem, status = [], set(), [], "", ""
+        found, unreadable, checked, problem, status = [], set(), [], "", ""
         try:
             found, unreadable = core.scan_library(library, cancel)
-            no_audio = core.find_albums_without_audio(library, found, cancel)
+            checked = check(library, found, cancel)
         except core.ScanCancelled:
             status = "Scan cancelled. Nothing was changed."
         except OSError as e:
@@ -443,10 +451,10 @@ class Api:
             if status:
                 self._status = status
                 return self._view(error=(title, problem) if problem else None)
-            self._no_audio = (library, no_audio)
-            return finish(title, found, unreadable)
+            return finish(title, found, unreadable, (library, checked))
 
-    def _compare_library(self, title: str, found: list[list[str]], unreadable: set[str]) -> dict:
+    def _compare_library(self, title: str, found: list[list[str]], unreadable: set[str], no_audio: tuple) -> dict:
+        self._no_audio = no_audio
         try:
             queue = core.read_queue(self._queue_path)
             history = core.read_rows(self._history_path)
@@ -462,7 +470,8 @@ class Api:
                    "missing": [self._queue_view(r) for r in missing]}
         return self._view(changes=changes, no_audio=self._no_audio_view())
 
-    def _write_new_queue(self, title: str, found: list[list[str]], unreadable: set[str]) -> dict:
+    def _write_new_queue(self, title: str, found: list[list[str]], unreadable: set[str], no_audio: tuple) -> dict:
+        self._no_audio = no_audio
         try:
             was = f" (was {len(core.read_queue(self._queue_path)):,})"
         except (OSError, csv.Error):
@@ -526,7 +535,60 @@ class Api:
     def open_no_audio(self, artist: str, album: str) -> str:
         """Open one of those folders in File Explorer. Returns an error message, or ""."""
         library, albums = self._no_audio
-        if not any(core.album_key(row) == (artist, album) for row, _ in albums):
+        return self._open_album(library, [row for row, _ in albums], artist, album)
+
+    # --- Duplicates ---
+
+    def _keep_duplicates(self, title: str, found: list[list[str]], unreadable: set[str], result: tuple) -> dict:
+        self._duplicates = result
+        pairs = len(result[1])
+        self._status = f"Compared {len(found):,} albums: {pairs or 'no'} possible duplicate{'s' if pairs != 1 else ''}."
+        if unreadable:
+            self._status += f" Couldn't read {len(unreadable)} artist folder(s)."
+        return self._view(duplicates=self._duplicates_view())
+
+    def _duplicates_view(self) -> list[dict]:
+        return [{"kind": kind, "why": why, "albums": [self._copy_view(album) for album in pair]}
+                for kind, why, *pair in self._duplicates[1]]
+
+    @staticmethod
+    def _copy_view(album: duplicates.Album) -> dict:
+        tracks, seconds = album.tracks, album.seconds
+        formats = sorted({Path(t.name).suffix[1:].upper() for t in tracks})
+        about = [f"{len(tracks)} track{'s' if len(tracks) != 1 else ''}",
+                 format_length(seconds) if seconds is not None else "length unknown", ", ".join(formats),
+                 core.format_size(sum(t.size for t in tracks)), f"added {album.row[2][:10]}"]
+        return {"artist": album.row[0], "album": album.row[1], "about": "  ·  ".join(about),
+                "tracks": [{"name": t.name, "length": "" if t.seconds is None else format_length(t.seconds)}
+                           for t in tracks]}
+
+    def last_duplicates(self) -> list[dict]:
+        """The last search's results, to look at again without another search."""
+        with self._lock:
+            return self._duplicates_view()
+
+    def check_duplicates(self) -> list[dict]:
+        """Compare those pairs again; the ones where a folder was deleted or changed since drop out."""
+        library, pairs = self._duplicates
+        names = {(core.album_key(a.row), core.album_key(b.row)) for _, _, a, b in pairs}
+        rows = {core.album_key(album.row): album.row for _, _, *pair in pairs for album in pair}
+        left = [f for f in duplicates.find(library, list(rows.values()), self._closing)
+                if {(core.album_key(f[2].row), core.album_key(f[3].row)),
+                    (core.album_key(f[3].row), core.album_key(f[2].row))} & names]
+        with self._lock:
+            if self._duplicates[1] is pairs:  # else a newer search, or another library, replaced them
+                self._duplicates = (library, left)
+            return self._duplicates_view()
+
+    def open_duplicate(self, artist: str, album: str) -> str:
+        """Open one of those album folders in File Explorer. Returns an error message, or ""."""
+        library, pairs = self._duplicates
+        return self._open_album(library, [copy.row for _, _, *pair in pairs for copy in pair], artist, album)
+
+    @staticmethod
+    def _open_album(library: Path, rows: list[list[str]], artist: str, album: str) -> str:
+        """Open an album folder, only if it is one of these rows."""
+        if not any(core.album_key(row) == (artist, album) for row in rows):
             return "That folder is no longer in the list."
         try:
             os.startfile(library / artist / album)
@@ -575,6 +637,7 @@ class Api:
                 if self._scan:
                     self._scan.set()
                 self._changes = (self._changes[0] + 1, [], [])
+                self._duplicates = (Path(), [])
                 self._tidy_covers()
             return self._view()
 
