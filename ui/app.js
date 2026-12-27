@@ -100,8 +100,7 @@ function render(next) {
   if ((card ? card.id : null) !== shownId) showAlbum(card);
   renderWall();
   $("queue-file").textContent = view.queue_file;
-  $("side-cancel").hidden = !view.scanning;
-  $("refresh-label").textContent = view.scanning ? "Cancel scan" : "Refresh library";
+  $("scan").textContent = view.scanning ? "Cancel scan" : "Refresh library";
   $("last-duplicates").hidden = !view.duplicates_kept;
   $("last-duplicates").textContent = `Last results (${view.duplicates_kept})`;
 }
@@ -480,9 +479,15 @@ $("queue-file").addEventListener("contextmenu", event => openMenu(event, $("queu
 
 // --- Refresh Library ---
 
-const cancelScan = () => call(() => api().cancel_scan());
-$("side-cancel").addEventListener("click", cancelScan);
-$("refresh").addEventListener("click", () => view.scanning ? cancelScan() : call(() => api().refresh_library()));
+/** The sidebar's one button for scans: cancels the one that is running, whatever started it. */
+async function refreshOrCancel(event) {
+  if (event.detail > 1) return; // a double-click must not cancel the scan its first click started
+  if (view.scanning) return call(() => api().cancel_scan());
+  // Only while Settings is open: changes that were discarded stay in its boxes and must not be saved.
+  if (!$("page-settings").hidden && !await readyToScan("Refresh Library")) return;
+  await call(() => api().refresh_library());
+}
+$("scan").addEventListener("click", event => refreshOrCancel(event).catch(failed));
 
 async function reviewScan({ changes, no_audio }) {
   if (changes.new.length || changes.missing.length) await reviewChanges(changes);
@@ -794,5 +799,5 @@ window.addEventListener("pywebviewready", async () => {
     if (next.first_run) showPage("settings"); // no library folder chosen yet
     return next;
   });
-  $("pick").disabled = false;
+  $("pick").disabled = $("scan").disabled = false;
 });

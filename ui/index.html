@@ -24,7 +24,7 @@
   <button class="page" data-page="history"><svg aria-hidden="true"><use href="#i-history"/></svg>History</button>
   <button class="page" data-page="queue"><svg aria-hidden="true"><use href="#i-queue"/></svg>Queue</button>
   <button class="page" data-page="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
-  <div class="side-foot"><button id="side-cancel" hidden>Cancel scan</button><span id="queued"></span></div>
+  <div class="side-foot"><button id="scan" disabled>Refresh library</button><span id="queued"></span></div>
 </nav>
 
 <div class="content">
@@ -69,7 +69,6 @@
     <div class="bar">
       <h1>Queue</h1>
       <span class="meta">Saved in <button id="queue-file" class="link" title="Click to open, right-click for more"></button></span>
-      <button id="refresh"><svg aria-hidden="true"><use href="#i-replay"/></svg><span id="refresh-label">Refresh library</span></button>
     </div>
     <div class="finder">
       <input id="search" type="search" placeholder="Search by artist" aria-label="Search by artist" spellcheck="false">
