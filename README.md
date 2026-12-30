@@ -60,7 +60,7 @@ Or build `AlbumPicker.exe` (see below) and double-click it.
 
 The first time it runs, the Settings page opens so you can choose your incoming folder ("Music folder"), where to keep the queue file, and whether to post to Discord or Bluesky.
 
-**Up next** shows the current pick with its cover, length and track count, and small covers of your last 10 picks below it. The cover comes from `cover`, `folder` or `albumart` (`.jpg`, else `.png`) in the album's folder, or from the artwork inside its music files.
+**Up next** shows the current pick with its cover, length and track count, and small covers of your last 10 picks below it. The cover comes from `cover`, `folder`, `albumart` or `front` (`.jpg`, else `.png`) in the album's folder, or from the artwork inside its music files.
 
 - **Random pick:** picks an album and removes it from the queue. **Undo** puts the last pick back.
 - **Post to Discord** (or **Bluesky**, or both) posts the pick to each service turned on in Settings, which can also post every pick automatically. With both on, both get the same message, kept to Bluesky's 300 characters; Bluesky shows it as plain text, since it has no bold or italics. If only one of them fails, **Retry** sends the same message to that one. Bluesky posts are public.
