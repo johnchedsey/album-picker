@@ -45,6 +45,7 @@ h1 { font-size: 30px; line-height: 1.2; }
 #album { margin: 2px 0 10px; color: #434745; font-size: 19px; line-height: 1.35; }
 #length:not(:empty) + #size:not(:empty)::before { content: "  ·  "; white-space: pre; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+#post { margin-top: 8px; }
 #spinner { width: 14px; height: 14px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(1turn); } }
 
