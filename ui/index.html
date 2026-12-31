@@ -131,18 +131,18 @@
 
     <section class="panel" aria-labelledby="s-picking">
       <h2 id="s-picking">Picking</h2>
-      <label class="opt"><input type="radio" name="pick_mode" value="album">Any album at random</label>
-      <label class="opt"><input type="radio" name="pick_mode" value="artist">A random artist, then their oldest queued album</label>
-      <label class="opt"><input type="radio" name="pick_mode" value="artist_newest">A random artist, then their newest queued album</label>
+      <label class="opt"><input type="radio" name="pick_mode" value="album">Random album</label>
+      <label class="opt"><input type="radio" name="pick_mode" value="artist">Random artist, oldest addition</label>
+      <label class="opt"><input type="radio" name="pick_mode" value="artist_newest">Random artist, newest addition</label>
       <div class="inset">
         <p id="artist-note" class="meta"></p>
-        <label class="opt"><input type="checkbox" id="weight-count">Pick artists with more albums much more often (strong)</label>
-        <label class="opt"><input type="checkbox" id="weight-sqrt">Pick artists with more albums somewhat more often (gentle)</label>
-        <p id="weight-note" class="meta" hidden>Strong and gentle can't be combined. Untick one to use the other.</p>
-        <label class="opt"><input type="checkbox" data-setting="artist_favor_wait">Favor artists whose oldest queued album has waited longest</label>
+        <label class="opt"><input type="checkbox" id="weight-count">Strongly favor artists with more queued albums</label>
+        <label class="opt"><input type="checkbox" id="weight-sqrt">Slightly favor artists with more queued albums</label>
+        <p id="weight-note" class="meta" hidden>Choose strongly or slightly, not both.</p>
+        <label class="opt"><input type="checkbox" data-setting="artist_favor_wait">Favor artists who have waited longest</label>
       </div>
       <div class="opt"><input type="checkbox" id="s-skip" data-setting="artist_skip_recent"><label for="s-skip">Skip artists from the last</label><input type="number" class="number" min="1" data-setting="artist_skip_count" aria-label="Number of picks to skip artists from">picks</div>
-      <label class="opt"><input type="checkbox" data-setting="replay_enabled">Show the “Replay” button, for a random album you've already played</label>
+      <label class="opt"><input type="checkbox" data-setting="replay_enabled">Show the “Replay” button to revisit a random past pick</label>
     </section>
 
     <div id="save-bar"><span id="unsaved" class="meta"></span><button type="button" id="discard">Discard changes</button><button type="button" id="save" class="primary">Save</button></div>

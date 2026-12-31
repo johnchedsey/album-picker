@@ -717,7 +717,7 @@ function updateSettings() {
   strong.disabled = !byArtist || gentle.checked;
   gentle.disabled = !byArtist || strong.checked;
   setting("artist_favor_wait").disabled = !byArtist;
-  $("artist-note").textContent = byArtist ? "With nothing ticked, every artist has the same chance." : "These only apply when picking a random artist.";
+  $("artist-note").textContent = byArtist ? "By default, every artist has an equal chance." : "Only for random artist picks.";
   $("weight-note").hidden = !(byArtist && (strong.checked || gentle.checked));
   setting("artist_skip_count").disabled = !setting("artist_skip_recent").checked;
 
