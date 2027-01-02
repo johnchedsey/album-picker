@@ -215,7 +215,7 @@ class Api:
         except (OSError, csv.Error) as e:
             return f"Could not read {self._queue_path}:\n{e}"
         if not queue:
-            return "No albums left in the queue. Use Refresh Library to add some."
+            return "No albums left in the queue. Use Refresh Queue to add some."
         config, skip = self._config, set()
         if config["artist_skip_recent"]:
             try:
@@ -381,7 +381,7 @@ class Api:
             try:
                 sized.append((core.folder_size(library / row[0] / row[1]), row))
             except OSError:
-                pass  # folder gone or unreadable; Refresh Library deals with it
+                pass  # folder gone or unreadable; Refresh Queue deals with it
         sized.sort(key=lambda pair: pair[0], reverse=kind == "biggest")
         return {"error": "" if sized or not queue else "None of the queued album folders could be read.",
                 "rows": [self._queue_view(row, core.format_size(size)) for size, row in sized[:10]]}
@@ -411,11 +411,11 @@ class Api:
             return self._view(error=("Open queue", f"Could not open {path}:\n{e}"))
         return self._view()
 
-    # --- Refresh Library ---
+    # --- Refresh Queue ---
 
     def refresh_library(self) -> dict:
         """Scan the library. The view gets "changes" to review, if there are any, and "no_audio" albums."""
-        return self._scan_library("Refresh Library", self._compare_library)
+        return self._scan_library("Refresh Queue", self._compare_library)
 
     def rebuild_queue(self) -> dict:
         """Scan the library and write a brand-new queue of every album found. The page has asked first."""
@@ -524,7 +524,7 @@ class Api:
                     core.write_queue(self._queue_path, [r for r in queue if core.album_key(r) not in gone]
                                      + [r for i, r in enumerate(new) if i in add])
             except (OSError, csv.Error) as e:
-                return self._view(error=("Refresh Library", f"Could not update the queue:\n{e}"))
+                return self._view(error=("Refresh Queue", f"Could not update the queue:\n{e}"))
             skipped = f", marked {len(to_skip)} as already heard" if to_skip else ""
             self._status = f"Added {len(new) - len(to_skip)}, removed {len(gone)} deleted{skipped} album(s)."
             return self._view()

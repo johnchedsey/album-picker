@@ -100,7 +100,7 @@ function render(next) {
   if ((card ? card.id : null) !== shownId) showAlbum(card);
   renderWall();
   $("queue-file").textContent = view.queue_file;
-  $("scan").textContent = view.scanning ? "Cancel scan" : "Refresh library";
+  $("scan").textContent = view.scanning ? "Cancel scan" : "Refresh queue";
   $("last-duplicates").hidden = !view.duplicates_kept;
   $("last-duplicates").textContent = `Last results (${view.duplicates_kept})`;
 }
@@ -477,21 +477,21 @@ $("queue-file").addEventListener("contextmenu", event => openMenu(event, $("queu
   ["Open with…", () => call(() => api().open_queue("choose"))],
   ["Show in folder", () => call(() => api().open_queue("folder"))]));
 
-// --- Refresh Library ---
+// --- Refresh Queue ---
 
 /** The sidebar's one button for scans: cancels the one that is running, whatever started it. */
 async function refreshOrCancel(event) {
   if (event.detail > 1) return; // a double-click must not cancel the scan its first click started
   if (view.scanning) return call(() => api().cancel_scan());
   // Only while Settings is open: changes that were discarded stay in its boxes and must not be saved.
-  if (!$("page-settings").hidden && !await readyToScan("Refresh Library")) return;
+  if (!$("page-settings").hidden && !await readyToScan("Refresh Queue")) return;
   await call(() => api().refresh_library());
 }
 $("scan").addEventListener("click", event => refreshOrCancel(event).catch(failed));
 
 async function reviewScan({ changes, no_audio }) {
   if (changes.new.length || changes.missing.length) await reviewChanges(changes);
-  else await ask("Refresh Library", [make("p", { textContent: "The queue is already in sync with the library." })], [["OK", null, true]]);
+  else await ask("Refresh Queue", [make("p", { textContent: "The queue is already in sync with the library." })], [["OK", null, true]]);
   if (no_audio.length) await reviewNoAudio(no_audio);
 }
 
@@ -527,7 +527,7 @@ async function reviewNoAudio(albums) {
   const again = make("button", { type: "button", textContent: "Check again" });
   const fill = left => {
     message.textContent = left.length
-      ? `${left.length} album folder(s) contain no audio files. Open a folder to check it and delete it yourself, then click Check again. Refresh Library removes deleted folders from the queue.`
+      ? `${left.length} album folder(s) contain no audio files. Open a folder to check it and delete it yourself, then click Check again. Refresh Queue removes deleted folders from the queue.`
       : "Every album folder contains audio files.";
     list.hidden = !left.length;
     list.replaceChildren(...left.map(({ artist, album, note }) => {
@@ -563,7 +563,7 @@ async function reviewDuplicates(found) {
   const again = make("button", { type: "button", textContent: "Check again" });
   const fill = pairs => {
     message.textContent = pairs.length
-      ? "Nothing is deleted for you. Open the folders to compare them and delete the one you don't want, then click Check again. Refresh library removes deleted folders from the queue."
+      ? "Nothing is deleted for you. Open the folders to compare them and delete the one you don't want, then click Check again. Refresh queue removes deleted folders from the queue."
       : "No duplicate albums found.";
     list.hidden = again.hidden = !pairs.length;
     list.replaceChildren(...DUPLICATE_GROUPS.flatMap(([title, help, kinds]) => {
